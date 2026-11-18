@@ -10,6 +10,11 @@ from annbatch import Loader
 from sklearn.preprocessing import OneHotEncoder
 from torch import nn
 
+# Global constants
+LABELS = "celltype.l1"
+LATENT_DIM = 20
+NUM_EPOCHS = 250
+
 
 class MLP(nn.Module):
     def __init__(self, input_dim, hidden_dims, out_dim):
@@ -106,15 +111,7 @@ def download(url, fname, sha_hash):
     )
 
 
-
-
-def train(svi_sup,
-          svi_unsup,
-          train_loader,
-          encoder_study,
-          encoder_celltype,
-          labels,
-          n_classes):
+def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes):
     epoch_loss = 0.0
 
     for batch in train_loader:
@@ -152,9 +149,7 @@ def train(svi_sup,
     return total_epoch_loss_train
 
 
-def main():
-    pyro.set_rng_seed(0)
-    
+def prepare_data():
     download(
         "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/cite_covid_full.h5ad",
         "covid_cite.h5ad",
@@ -192,28 +187,20 @@ def main():
 
     dataset.obs["size_factors"] = dataset.X.sum(1)
 
-    labels = "celltype.l1"
+    labels = LABELS
 
     dataset.obs[labels] = pd.concat(
         [
             pd.Series(index=covid.obs_names, data=["not-annotated"] * covid.shape[0]),
-            pbmc.obs["celltype.l1"].astype("str"),
+            pbmc.obs[labels].astype("str"),
         ]
     ).astype("category")
 
-    print(dataset.obs[labels])
+    return dataset, pbmc
 
+
+def train_model(dataset, encoder_study, encoder_celltype):
     use_cuda = torch.cuda.is_available()
-
-    encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    encoder_study.fit(dataset.obs["orig.ident"].to_numpy()[:, None])
-
-    encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    encoder_celltype.fit(pbmc.obs[labels].to_numpy()[:, None])
-
-    #################################################################################
-    #################################################################################
-    #################################################################################
 
     loader = Loader(
         chunk_size=1, preload_nchunks=8192, batch_size=8192, shuffle=True, preload_to_gpu=True, to="torch"
@@ -223,18 +210,16 @@ def main():
     torch.set_float32_matmul_precision("high")
 
     n_conds = len(dataset.obs["orig.ident"].values.categories)
-    n_classes = len(dataset.obs[labels].values.categories) - 1
+    n_classes = len(dataset.obs[LABELS].values.categories) - 1
 
-    latent_dim = 20
+    latent_dim = LATENT_DIM
 
     cvae = CVAE(dataset.shape[1], n_conds=n_conds, n_classes=n_classes, hidden_dims=[1280, 256], latent_dim=latent_dim)
 
     if use_cuda:
         cvae.cuda()
 
-    # TRAIN THE MODEL
     optimizer = pyro.optim.Adam({"lr": 1e-3})
-
     svi_sup = pyro.infer.SVI(cvae.model, cvae.guide, optimizer, loss=pyro.infer.TraceMeanField_ELBO())
 
     # very slow for sequential
@@ -244,16 +229,22 @@ def main():
         optimizer,
         loss=pyro.infer.TraceEnum_ELBO(),
     )
-    NUM_EPOCHS = 250
-    
+
     for epoch in range(NUM_EPOCHS):
-        total_epoch_loss_train = train(svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, labels, n_classes)
+        total_epoch_loss_train = train_epoch(
+            svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, LABELS, n_classes
+        )
         if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
             print(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
-    
-    # CHECK THE RESULTS
-    dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], latent_dim), dtype="float32")
-    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc.obs[labels].dtype)
+
+    return cvae
+
+
+def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
+    dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], cvae.latent_dim), dtype="float32")
+    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc.obs[LABELS].dtype)
+    cell_type_pred_idx = dataset.obs.columns.get_loc("cell_type_pred")
+
     loader = Loader(
         chunk_size=512,
         preload_nchunks=8192,
@@ -271,28 +262,42 @@ def main():
             latents = cvae.encoder(
                 batch["X"].to_dense(),
                 torch.Tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
-            )[:, :latent_dim].detach()
+            )[:, : cvae.latent_dim].detach()
 
             predict = cvae.classifier(latents).detach()
             one_hot = torch.zeros(predict.shape[0], predict.shape[1], device=predict.device)
             one_hot = one_hot.scatter_(1, predict.argmax(dim=-1, keepdim=True), 1.0).cpu().numpy()
 
             dataset.obsm["X_cvae"][batch["index"]] = latents.cpu().numpy()
-            dataset.obs.iloc[batch["index"], 8] = np.ravel(encoder_celltype.inverse_transform(one_hot))
-    
-    
+            dataset.obs.iloc[batch["index"], cell_type_pred_idx] = np.ravel(encoder_celltype.inverse_transform(one_hot))
+
     dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
-    dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[labels]
-    
+    dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[LABELS]
+
     sc.pp.neighbors(dataset, use_rep="X_cvae")
     sc.tl.umap(dataset)
-    
+
     sc.pl.umap(dataset, color=["dataset"])
-    
-    accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[labels]).sum().item() / pbmc.n_obs
+
+    accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
     print(accuracy)
-    
+
     sc.pl.umap(dataset, color="cell_type_joint")
+
+
+def main():
+    pyro.set_rng_seed(0)
+
+    dataset, pbmc = prepare_data()
+
+    encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
+    encoder_study.fit(dataset.obs["orig.ident"].to_numpy()[:, None])
+
+    encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
+    encoder_celltype.fit(pbmc.obs[LABELS].to_numpy()[:, None])
+
+    cvae = train_model(dataset, encoder_study, encoder_celltype)
+    evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype)
 
 
 if __name__ == "__main__":
