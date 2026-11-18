@@ -1,0 +1,296 @@
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pooch
+import pyro
+import pyro.distributions as dist
+import scanpy as sc
+import torch
+from annbatch import Loader
+from sklearn.preprocessing import OneHotEncoder
+from torch import nn
+
+
+class MLP(nn.Module):
+    def __init__(self, input_dim, hidden_dims, out_dim):
+        super().__init__()
+
+        modules = []
+        for in_size, out_size in zip([input_dim] + hidden_dims, hidden_dims):
+            modules.append(nn.Linear(in_size, out_size))
+            modules.append(nn.LayerNorm(out_size))
+            modules.append(nn.ReLU())
+            modules.append(nn.Dropout(p=0.05))
+        modules.append(nn.Linear(hidden_dims[-1], out_dim))
+        self.fc = nn.Sequential(*modules)
+
+    def forward(self, *inputs):
+        shape = dist.util.broadcast_shape(*[s.shape[:-1] for s in inputs]) + (-1,)
+        inputs = [s.expand(shape) for s in inputs]
+
+        input_cat = torch.cat(inputs, dim=-1)
+        return self.fc(input_cat)
+
+
+# The code is based on the scarches trvae model: https://github.com/theislab/scarches/blob/v0.3.5/scarches/models/trvae/trvae.py
+# and on the pyro.ai Variational Autoencoders tutorial: http://pyro.ai/examples/vae.html
+# and the Semi-Supervised VAE tutorial: http://pyro.ai/examples/ss-vae.html
+class CVAE(nn.Module):
+    def __init__(self, input_dim, n_conds, n_classes, hidden_dims, latent_dim, classifier_dims=None):
+        super().__init__()
+
+        if classifier_dims is None:
+            classifier_dims = [128]
+
+        self.encoder = MLP(input_dim + n_conds, hidden_dims, 2 * latent_dim)  # output - mean and log var of z
+
+        self.decoder = MLP(latent_dim + n_conds + n_classes, hidden_dims[::-1], input_dim)
+        self.theta = nn.Linear(n_conds, input_dim, bias=False)
+
+        self.classifier = MLP(latent_dim, classifier_dims, n_classes)
+
+        self.latent_dim = latent_dim
+
+    def model(self, x, batches, classes, size_factors, supervised):
+        pyro.module("cvae", self)
+
+        batch_size = x.shape[0]
+
+        with pyro.plate("data", batch_size):
+            z_loc = x.new_zeros((batch_size, self.latent_dim))
+            z_scale = x.new_ones((batch_size, self.latent_dim))
+            z = pyro.sample("Z", dist.Normal(z_loc, z_scale).to_event(1))
+
+            classes_probs = self.classifier(z).softmax(dim=-1)
+            if supervised:
+                obs = classes
+            else:
+                obs = None
+            classes = pyro.sample("Class", dist.OneHotCategorical(probs=classes_probs), obs=obs)
+
+            dec_mu = self.decoder(z, batches, classes).softmax(dim=-1) * size_factors[:, None]
+            dec_theta = torch.exp(self.theta(batches))
+
+            logits = (dec_mu + 1e-6).log() - (dec_theta + 1e-6).log()
+
+            pyro.sample("X", dist.NegativeBinomial(total_count=dec_theta, logits=logits).to_event(1), obs=x.int())
+
+    def guide(self, x, batches, classes, size_factors, supervised):
+        batch_size = x.shape[0]
+
+        with pyro.plate("data", batch_size):
+            z_loc_scale = self.encoder(x, batches)
+
+            z_mu = z_loc_scale[:, : self.latent_dim]
+            z_var = torch.sqrt(torch.exp(z_loc_scale[:, self.latent_dim :]) + 1e-4)
+
+            z = pyro.sample("Z", dist.Normal(z_mu, z_var).to_event(1))
+
+            if not supervised:
+                classes_probs = self.classifier(z).softmax(dim=-1)
+                pyro.sample("Class", dist.OneHotCategorical(probs=classes_probs))
+
+
+def download(url, fname, sha_hash):
+    pooch.retrieve(
+        url=url,
+        known_hash=sha_hash,
+        fname=fname,
+        path=".",
+        downloader=pooch.HTTPDownloader(
+            progressbar=True,
+            chunk_size=1024,
+            timeout=120,
+            headers={"User-Agent": "an/ndata/1.0.0 (https://github.com/scverse/anndata)"},
+        ),
+    )
+
+
+
+
+def train(svi_sup,
+          svi_unsup,
+          train_loader,
+          encoder_study,
+          encoder_celltype,
+          labels,
+          n_classes):
+    epoch_loss = 0.0
+
+    for batch in train_loader:
+        # select indices of labeled cells
+        sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy()
+        X = batch["X"].to_dense().int()
+        cols = ["orig.ident", labels, "size_factors"]
+        obs_dict = batch["obs"][cols].to_dict("series")
+        obs_dict["size_factors"] = torch.Tensor(obs_dict["size_factors"].to_numpy()).cuda()
+        obs_dict["orig.ident"] = torch.Tensor(
+            encoder_study.transform(obs_dict["orig.ident"].to_numpy()[:, None])
+        ).cuda()
+        # supervised step for the labeled cells
+        sup_data = {
+            "orig.ident": obs_dict["orig.ident"][sup_idx],
+            labels: torch.Tensor(encoder_celltype.transform(obs_dict[labels].loc[sup_idx].to_numpy()[:, None])).cuda(),
+            "size_factors": obs_dict["size_factors"][sup_idx],
+            "supervised": True,
+        }
+
+        epoch_loss += svi_sup.step(X[sup_idx], *sup_data.values())
+
+        # do unsupervised step for unlabelled cells
+        unsup_data = {
+            "orig.ident": obs_dict["orig.ident"][~sup_idx],
+            labels: torch.empty(((~sup_idx).sum(), n_classes)).cuda(),
+            "size_factors": obs_dict["size_factors"][~sup_idx],
+            "supervised": False,
+        }
+
+        epoch_loss += svi_unsup.step(X[~sup_idx], *unsup_data.values())
+    normalizer_train = train_loader.n_obs
+    total_epoch_loss_train = epoch_loss / normalizer_train
+
+    return total_epoch_loss_train
+
+
+def main():
+    pyro.set_rng_seed(0)
+    
+    download(
+        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/cite_covid_full.h5ad",
+        "covid_cite.h5ad",
+        "cb9745b2d642459926194961f34110a17c16ef6b11777304a3478e12bd682657",
+    )
+    download(
+        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/pbmc_seurat_v4.h5ad",
+        "pbmc_seurat_v4.h5ad",
+        "c3b0100a6ce27beb64eff53692e09f98da2a58cfdfea08d15ff204f834b41396",
+    )
+
+    covid = ad.read_h5ad("covid_cite.h5ad")
+    pbmc = ad.read_h5ad("pbmc_seurat_v4.h5ad")
+
+    covid.obs["size_factors"] = np.asarray(covid.X.sum(1)).ravel()
+    pbmc.obs["size_factors"] = np.asarray(pbmc.X.sum(1)).ravel()
+
+    sc.pp.highly_variable_genes(
+        pbmc,
+        n_top_genes=4000,
+        flavor="seurat_v3",
+        batch_key="orig.ident",
+        subset=True,
+    )
+
+    dataset = ad.concat(
+        {"covid": covid, "pbmc": pbmc},
+        join="inner",
+        label="dataset",
+    )
+
+    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype(str)
+    dataset.obs.loc[covid.obs_names, "orig.ident"] = covid.obs["set"]
+    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype("category")
+
+    dataset.obs["size_factors"] = dataset.X.sum(1)
+
+    labels = "celltype.l1"
+
+    dataset.obs[labels] = pd.concat(
+        [
+            pd.Series(index=covid.obs_names, data=["not-annotated"] * covid.shape[0]),
+            pbmc.obs["celltype.l1"].astype("str"),
+        ]
+    ).astype("category")
+
+    print(dataset.obs[labels])
+
+    use_cuda = torch.cuda.is_available()
+
+    encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
+    encoder_study.fit(dataset.obs["orig.ident"].to_numpy()[:, None])
+
+    encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
+    encoder_celltype.fit(pbmc.obs[labels].to_numpy()[:, None])
+
+    #################################################################################
+    #################################################################################
+    #################################################################################
+
+    loader = Loader(
+        chunk_size=1, preload_nchunks=8192, batch_size=8192, shuffle=True, preload_to_gpu=True, to="torch"
+    ).add_adata(dataset)
+
+    pyro.clear_param_store()
+    torch.set_float32_matmul_precision("high")
+
+    n_conds = len(dataset.obs["orig.ident"].values.categories)
+    n_classes = len(dataset.obs[labels].values.categories) - 1
+
+    latent_dim = 20
+
+    cvae = CVAE(dataset.shape[1], n_conds=n_conds, n_classes=n_classes, hidden_dims=[1280, 256], latent_dim=latent_dim)
+
+    if use_cuda:
+        cvae.cuda()
+
+    # TRAIN THE MODEL
+    optimizer = pyro.optim.Adam({"lr": 1e-3})
+
+    svi_sup = pyro.infer.SVI(cvae.model, cvae.guide, optimizer, loss=pyro.infer.TraceMeanField_ELBO())
+
+    # very slow for sequential
+    svi_unsup = pyro.infer.SVI(
+        cvae.model,
+        pyro.infer.config_enumerate(cvae.guide, "parallel", expand=True),
+        optimizer,
+        loss=pyro.infer.TraceEnum_ELBO(),
+    )
+    NUM_EPOCHS = 250
+    
+    for epoch in range(NUM_EPOCHS):
+        total_epoch_loss_train = train(svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, labels, n_classes)
+        if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
+            print(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
+    
+    # CHECK THE RESULTS
+    dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], latent_dim), dtype="float32")
+    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc.obs[labels].dtype)
+    loader = Loader(
+        chunk_size=512,
+        preload_nchunks=8192,
+        batch_size=8192,
+        shuffle=False,
+        preload_to_gpu=True,
+        return_index=True,
+        to="torch",
+    ).add_adata(dataset)
+    
+    for batch in loader:
+        latents = cvae.encoder(
+            batch["X"].to_dense(),
+            torch.Tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
+        )[:, :latent_dim].detach()
+    
+        predict = cvae.classifier(latents).detach()
+        one_hot = torch.zeros(predict.shape[0], predict.shape[1], device=predict.device)
+        one_hot = one_hot.scatter_(1, predict.argmax(dim=-1, keepdim=True), 1.0).cpu().numpy()
+    
+        dataset.obsm["X_cvae"][batch["index"]] = latents.cpu().numpy()
+        dataset.obs.iloc[batch["index"], 8] = np.ravel(encoder_celltype.inverse_transform(one_hot))
+    
+    
+    dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
+    dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[labels]
+    
+    sc.pp.neighbors(dataset, use_rep="X_cvae")
+    sc.tl.umap(dataset)
+    
+    sc.pl.umap(dataset, color=["dataset"])
+    
+    accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[labels]).sum().item() / pbmc.n_obs
+    print(accuracy)
+    
+    sc.pl.umap(dataset, color="cell_type_joint")
+
+
+if __name__ == "__main__":
+    main()

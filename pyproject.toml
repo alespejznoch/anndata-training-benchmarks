@@ -1,0 +1,50 @@
+[project]
+name = "anndata-benchmarks"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "annbatch>=0.3.1",
+    "anndata>=0.13.4",
+    "cupy-cuda13x>=14.2.0",
+    "numpy==2.5.5",
+    "pandas==3.1.1",
+    "pandas-stubs~=3.1.0",
+    "pooch>=1.9.0",
+    "pyro-ppl>=1.9.2",
+    "scanpy==1.13.0",
+    "scikit-learn",
+    "scikit-misc>=0.5.3",
+    "scipy>=1.18.1",
+    "scipy-stubs~=1.18.1",
+    "torch==2.15.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.5",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+src = ["src"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.ruff.lint]
+extend-select = [
+    "E501",
+    "I",
+]
