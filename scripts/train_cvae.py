@@ -263,19 +263,22 @@ def main():
         return_index=True,
         to="torch",
     ).add_adata(dataset)
-    
-    for batch in loader:
-        latents = cvae.encoder(
-            batch["X"].to_dense(),
-            torch.Tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
-        )[:, :latent_dim].detach()
-    
-        predict = cvae.classifier(latents).detach()
-        one_hot = torch.zeros(predict.shape[0], predict.shape[1], device=predict.device)
-        one_hot = one_hot.scatter_(1, predict.argmax(dim=-1, keepdim=True), 1.0).cpu().numpy()
-    
-        dataset.obsm["X_cvae"][batch["index"]] = latents.cpu().numpy()
-        dataset.obs.iloc[batch["index"], 8] = np.ravel(encoder_celltype.inverse_transform(one_hot))
+
+    cvae.eval()
+
+    with torch.no_grad():
+        for batch in loader:
+            latents = cvae.encoder(
+                batch["X"].to_dense(),
+                torch.Tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
+            )[:, :latent_dim].detach()
+
+            predict = cvae.classifier(latents).detach()
+            one_hot = torch.zeros(predict.shape[0], predict.shape[1], device=predict.device)
+            one_hot = one_hot.scatter_(1, predict.argmax(dim=-1, keepdim=True), 1.0).cpu().numpy()
+
+            dataset.obsm["X_cvae"][batch["index"]] = latents.cpu().numpy()
+            dataset.obs.iloc[batch["index"], 8] = np.ravel(encoder_celltype.inverse_transform(one_hot))
     
     
     dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
