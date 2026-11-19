@@ -7,6 +7,7 @@ import pyro.distributions as dist
 import scanpy as sc
 import torch
 from annbatch import Loader
+from anndata.acc import A
 from sklearn.preprocessing import OneHotEncoder
 from torch import nn
 
@@ -116,18 +117,18 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
 
     for batch in train_loader:
         # select indices of labeled cells
-        sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy()
+        sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
         X = batch["X"].to_dense().int()
         cols = ["orig.ident", labels, "size_factors"]
         obs_dict = batch["obs"][cols].to_dict("series")
-        obs_dict["size_factors"] = torch.Tensor(obs_dict["size_factors"].to_numpy()).cuda()
-        obs_dict["orig.ident"] = torch.Tensor(
+        obs_dict["size_factors"] = torch.tensor(obs_dict["size_factors"].to_numpy()).cuda()
+        obs_dict["orig.ident"] = torch.tensor(
             encoder_study.transform(obs_dict["orig.ident"].to_numpy()[:, None])
         ).cuda()
         # supervised step for the labeled cells
         sup_data = {
             "orig.ident": obs_dict["orig.ident"][sup_idx],
-            labels: torch.Tensor(encoder_celltype.transform(obs_dict[labels].loc[sup_idx].to_numpy()[:, None])).cuda(),
+            labels: torch.tensor(encoder_celltype.transform(obs_dict[labels].loc[sup_idx].to_numpy()[:, None])).cuda(),
             "size_factors": obs_dict["size_factors"][sup_idx],
             "supervised": True,
         }
@@ -171,7 +172,7 @@ def prepare_data():
         pbmc,
         n_top_genes=4000,
         flavor="seurat_v3",
-        batch_key="orig.ident",
+        batch=A.obs["orig.ident"],
         subset=True,
     )
 
@@ -227,7 +228,7 @@ def train_model(dataset, encoder_study, encoder_celltype):
         cvae.model,
         pyro.infer.config_enumerate(cvae.guide, "parallel", expand=True),
         optimizer,
-        loss=pyro.infer.TraceEnum_ELBO(),
+        loss=pyro.infer.TraceEnum_ELBO(max_plate_nesting=1),
     )
 
     for epoch in range(NUM_EPOCHS):
@@ -241,9 +242,6 @@ def train_model(dataset, encoder_study, encoder_celltype):
 
 
 def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
-    dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], cvae.latent_dim), dtype="float32")
-    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc.obs[LABELS].dtype)
-    cell_type_pred_idx = dataset.obs.columns.get_loc("cell_type_pred")
 
     loader = Loader(
         chunk_size=512,
@@ -255,13 +253,17 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
         to="torch",
     ).add_adata(dataset)
 
+    dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], cvae.latent_dim), dtype="float32")
+    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc.obs[LABELS].dtype)
+    cell_type_pred_idx = dataset.obs.columns.get_loc("cell_type_pred")
+
     cvae.eval()
 
     with torch.no_grad():
         for batch in loader:
             latents = cvae.encoder(
                 batch["X"].to_dense(),
-                torch.Tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
+                torch.tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
             )[:, : cvae.latent_dim].detach()
 
             predict = cvae.classifier(latents).detach()
@@ -274,7 +276,7 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
     dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
     dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[LABELS]
 
-    sc.pp.neighbors(dataset, use_rep="X_cvae")
+    sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])
     sc.tl.umap(dataset)
 
     sc.pl.umap(dataset, color=["dataset"])
