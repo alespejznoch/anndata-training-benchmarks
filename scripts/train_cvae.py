@@ -201,7 +201,6 @@ def prepare_data():
 
 
 def train_model(dataset, encoder_study, encoder_celltype):
-    use_cuda = torch.cuda.is_available()
 
     loader = Loader(
         chunk_size=1, preload_nchunks=8192, batch_size=8192, shuffle=True, preload_to_gpu=True, to="torch"
@@ -216,9 +215,7 @@ def train_model(dataset, encoder_study, encoder_celltype):
     latent_dim = LATENT_DIM
 
     cvae = CVAE(dataset.shape[1], n_conds=n_conds, n_classes=n_classes, hidden_dims=[1280, 256], latent_dim=latent_dim)
-
-    if use_cuda:
-        cvae.cuda()
+    cvae.cuda()
 
     optimizer = pyro.optim.Adam({"lr": 1e-3})
     svi_sup = pyro.infer.SVI(cvae.model, cvae.guide, optimizer, loss=pyro.infer.TraceMeanField_ELBO())
@@ -289,6 +286,9 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
 
 def main():
     pyro.set_rng_seed(0)
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is not available. Exiting.")
 
     dataset, pbmc = prepare_data()
 
