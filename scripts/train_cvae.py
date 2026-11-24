@@ -279,7 +279,7 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
     sc.pl.umap(dataset, color=["dataset"])
 
     accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
-    print(accuracy)
+    print(f"Accuracy: {accuracy:.4f}")
 
     sc.pl.umap(dataset, color="cell_type_joint")
 
@@ -290,6 +290,7 @@ def main():
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available. Exiting.")
 
+    print("Preparing data.")
     dataset, pbmc = prepare_data()
 
     encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
@@ -298,8 +299,12 @@ def main():
     encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
     encoder_celltype.fit(pbmc.obs[LABELS].to_numpy()[:, None])
 
+    print("Model training.")
     cvae = train_model(dataset, encoder_study, encoder_celltype)
+
+    print("Evaluating the results.")
     evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype)
+
 
 
 if __name__ == "__main__":
