@@ -12,5 +12,9 @@ wheels/
 # IDE
 .idea/
 
+# folders with generated and downloaded files
+/results/
+/data/
+
 # Data formats
 *h5ad
