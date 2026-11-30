@@ -1,4 +1,10 @@
+import argparse
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
 import anndata as ad
+import cupy as cp
 import numpy as np
 import pandas as pd
 import pooch
@@ -15,7 +21,14 @@ from torch import nn
 LABELS = "celltype.l1"
 LATENT_DIM = 20
 NUM_EPOCHS = 250
+BATCH_ANALYSIS = True
+GENERATE_PLOTS = False
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+def synchronize_gpu():
+    cp.cuda.get_current_stream().synchronize()
+    torch.cuda.synchronize()
 
 class MLP(nn.Module):
     def __init__(self, input_dim, hidden_dims, out_dim):
@@ -98,24 +111,48 @@ class CVAE(nn.Module):
 
 
 def download(url, fname, sha_hash):
-    pooch.retrieve(
-        url=url,
-        known_hash=sha_hash,
-        fname=fname,
-        path=".",
-        downloader=pooch.HTTPDownloader(
-            progressbar=True,
-            chunk_size=1024,
-            timeout=120,
-            headers={"User-Agent": "an/ndata/1.0.0 (https://github.com/scverse/anndata)"},
-        ),
+    data_dir = PROJECT_ROOT / Path("data")
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    return Path(
+        pooch.retrieve(
+            url=url,
+            known_hash=sha_hash,
+            fname=fname,
+            path=data_dir,
+            downloader=pooch.HTTPDownloader(
+                progressbar=True,
+                chunk_size=1024,
+                timeout=120,
+                headers={"User-Agent": "an/ndata/1.0.0 (https://github.com/scverse/anndata)"},
+            ),
+        )
     )
 
 
-def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes):
+def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes,
+                epoch_count, records, batch_analysis):
     epoch_loss = 0.0
+    batch_count = 0
+    iterator = iter(train_loader)
 
-    for batch in train_loader:
+    while True:
+        synchronize_gpu()
+        start_ns = time.perf_counter_ns()
+        try:
+            batch = next(iterator)
+        except StopIteration:
+            break;
+        record = {
+            "epoch": epoch_count,
+            "batch": batch_count,
+            "cells": batch["X"].shape[0],
+        }
+        if batch_analysis:
+            synchronize_gpu()
+            record["load_s"] = (time.perf_counter_ns() - start_ns) / 1e9
+
+        start_ns = time.perf_counter_ns()
         # select indices of labeled cells
         sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
         X = batch["X"].to_dense().int()
@@ -125,6 +162,7 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
         obs_dict["orig.ident"] = torch.tensor(
             encoder_study.transform(obs_dict["orig.ident"].to_numpy()[:, None])
         ).cuda()
+
         # supervised step for the labeled cells
         sup_data = {
             "orig.ident": obs_dict["orig.ident"][sup_idx],
@@ -132,8 +170,6 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
             "size_factors": obs_dict["size_factors"][sup_idx],
             "supervised": True,
         }
-
-        epoch_loss += svi_sup.step(X[sup_idx], *sup_data.values())
 
         # do unsupervised step for unlabelled cells
         unsup_data = {
@@ -143,7 +179,19 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
             "supervised": False,
         }
 
+        if batch_analysis:
+            synchronize_gpu()
+            record["prepare_s"] = (time.perf_counter_ns() - start_ns) / 1e9
+
+        start_ns = time.perf_counter_ns()
+        epoch_loss += svi_sup.step(X[sup_idx], *sup_data.values())
         epoch_loss += svi_unsup.step(X[~sup_idx], *unsup_data.values())
+        synchronize_gpu()
+        record["train_s"] = (time.perf_counter_ns() - start_ns) / 1e9
+
+        records.append(record)
+        batch_count += 1
+
     normalizer_train = train_loader.n_obs
     total_epoch_loss_train = epoch_loss / normalizer_train
 
@@ -151,19 +199,20 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
 
 
 def prepare_data():
-    download(
+    covid_path = download(
         "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/cite_covid_full.h5ad",
         "covid_cite.h5ad",
         "cb9745b2d642459926194961f34110a17c16ef6b11777304a3478e12bd682657",
     )
-    download(
+
+    pbmc_path = download(
         "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/pbmc_seurat_v4.h5ad",
         "pbmc_seurat_v4.h5ad",
         "c3b0100a6ce27beb64eff53692e09f98da2a58cfdfea08d15ff204f834b41396",
     )
 
-    covid = ad.read_h5ad("covid_cite.h5ad")
-    pbmc = ad.read_h5ad("pbmc_seurat_v4.h5ad")
+    covid = ad.read_h5ad(covid_path)
+    pbmc = ad.read_h5ad(pbmc_path)
 
     covid.obs["size_factors"] = np.asarray(covid.X.sum(1)).ravel()
     pbmc.obs["size_factors"] = np.asarray(pbmc.X.sum(1)).ravel()
@@ -200,7 +249,7 @@ def prepare_data():
     return dataset, pbmc
 
 
-def train_model(dataset, encoder_study, encoder_celltype):
+def train_model(dataset, encoder_study, encoder_celltype, batch_analysis):
 
     loader = Loader(
         chunk_size=1, preload_nchunks=8192, batch_size=8192, shuffle=True, preload_to_gpu=True, to="torch"
@@ -228,14 +277,17 @@ def train_model(dataset, encoder_study, encoder_celltype):
         loss=pyro.infer.TraceEnum_ELBO(max_plate_nesting=1),
     )
 
+    records = []
+
     for epoch in range(NUM_EPOCHS):
         total_epoch_loss_train = train_epoch(
-            svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, LABELS, n_classes
+            svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, LABELS, n_classes,
+            epoch, records, batch_analysis
         )
         if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
             print(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
 
-    return cvae
+    return cvae, records
 
 
 def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
@@ -273,25 +325,57 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
     dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
     dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[LABELS]
 
+    accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
+    print(f"Accuracy: {accuracy:.4f}")
+
+def generate_plots(dataset):
     sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])
     sc.tl.umap(dataset)
 
     sc.pl.umap(dataset, color=["dataset"])
-
-    accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
-    print(f"Accuracy: {accuracy:.4f}")
-
     sc.pl.umap(dataset, color="cell_type_joint")
 
+def store_performance_data(records, batch_analysis):
+    output_dir = PROJECT_ROOT / Path("results")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if batch_analysis:
+        sync = "_batch"
+    else:
+        sync = ""
+
+    output_path = output_dir / f"{timestamp}_timings{sync}.csv"
+    content = pd.DataFrame(records)
+    content.to_csv(
+        output_path,
+        index=False,
+    )
+    print(f"Timings generated into {output_path}.")
 
 def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--batch-analysis",
+        action=argparse.BooleanOptionalAction,
+        default=BATCH_ANALYSIS,
+        help="Record loading and preparation timings for each batch. Use --no-batch-analysis to disable.",
+    )
+    args = parser.parse_args()
+    batch_analysis = args.batch_analysis
+
     pyro.set_rng_seed(0)
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available. Exiting.")
 
     print("Preparing data.")
+    start_ns = time.perf_counter_ns()
     dataset, pbmc = prepare_data()
+    elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
+    print(f"Took: {elapsed_s:.3f} seconds.")
 
     encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
     encoder_study.fit(dataset.obs["orig.ident"].to_numpy()[:, None])
@@ -300,11 +384,21 @@ def main():
     encoder_celltype.fit(pbmc.obs[LABELS].to_numpy()[:, None])
 
     print("Model training.")
-    cvae = train_model(dataset, encoder_study, encoder_celltype)
+    start_ns = time.perf_counter_ns()
+    cvae, records = train_model(dataset, encoder_study, encoder_celltype, batch_analysis)
+    elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
+    print(f"Took: {elapsed_s:.3f} seconds.")
+
+    store_performance_data(records, batch_analysis)
 
     print("Evaluating the results.")
+    start_ns = time.perf_counter_ns()
     evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype)
+    elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
+    print(f"Took: {elapsed_s:.3f} seconds.")
 
+    if GENERATE_PLOTS:
+        generate_plots(dataset)
 
 
 if __name__ == "__main__":
