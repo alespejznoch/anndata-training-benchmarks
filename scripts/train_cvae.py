@@ -21,8 +21,11 @@ from torch import nn
 LABELS = "celltype.l1"
 LATENT_DIM = 20
 NUM_EPOCHS = 250
-BATCH_ANALYSIS = True
-GENERATE_PLOTS = False
+
+PRELOAD_NCHUNKS = 8192
+BATCH_SIZE = 8192
+BATCH_ANALYSIS = False
+ENABLE_PLOTS = False
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -131,7 +134,7 @@ def download(url, fname, sha_hash):
 
 
 def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes,
-                epoch_count, records, batch_analysis):
+                epoch_count, records):
     epoch_loss = 0.0
     batch_count = 0
     iterator = iter(train_loader)
@@ -148,7 +151,7 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
             "batch": batch_count,
             "cells": batch["X"].shape[0],
         }
-        if batch_analysis:
+        if BATCH_ANALYSIS:
             synchronize_gpu()
             record["load_s"] = (time.perf_counter_ns() - start_ns) / 1e9
 
@@ -179,7 +182,7 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
             "supervised": False,
         }
 
-        if batch_analysis:
+        if BATCH_ANALYSIS:
             synchronize_gpu()
             record["prepare_s"] = (time.perf_counter_ns() - start_ns) / 1e9
 
@@ -249,10 +252,10 @@ def prepare_data():
     return dataset, pbmc
 
 
-def train_model(dataset, encoder_study, encoder_celltype, batch_analysis):
+def train_model(dataset, encoder_study, encoder_celltype):
 
     loader = Loader(
-        chunk_size=1, preload_nchunks=8192, batch_size=8192, shuffle=True, preload_to_gpu=True, to="torch"
+        chunk_size=1, preload_nchunks=PRELOAD_NCHUNKS, batch_size=BATCH_SIZE, shuffle=True, preload_to_gpu=True, to="torch"
     ).add_adata(dataset)
 
     pyro.clear_param_store()
@@ -282,7 +285,7 @@ def train_model(dataset, encoder_study, encoder_celltype, batch_analysis):
     for epoch in range(NUM_EPOCHS):
         total_epoch_loss_train = train_epoch(
             svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, LABELS, n_classes,
-            epoch, records, batch_analysis
+            epoch, records
         )
         if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
             print(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
@@ -335,13 +338,13 @@ def generate_plots(dataset):
     sc.pl.umap(dataset, color=["dataset"])
     sc.pl.umap(dataset, color="cell_type_joint")
 
-def store_performance_data(records, batch_analysis):
+def store_performance_data(records):
     output_dir = PROJECT_ROOT / Path("results")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    if batch_analysis:
+    if BATCH_ANALYSIS:
         sync = "_batch"
     else:
         sync = ""
@@ -355,16 +358,42 @@ def store_performance_data(records, batch_analysis):
     print(f"Timings generated into {output_path}.")
 
 def main():
+    global PRELOAD_NCHUNKS
+    global BATCH_SIZE
+    global BATCH_ANALYSIS
+    global ENABLE_PLOTS
+
     parser = argparse.ArgumentParser()
 
+    parser.add_argument(
+        "--preload-nchunks",
+        type=int,
+        default=PRELOAD_NCHUNKS,
+        help="Number of chunks to preload (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=BATCH_SIZE,
+        help="Number of cells per batch (default: %(default)s).",
+    )
     parser.add_argument(
         "--batch-analysis",
         action=argparse.BooleanOptionalAction,
         default=BATCH_ANALYSIS,
-        help="Record loading and preparation timings for each batch. Use --no-batch-analysis to disable.",
+        help="Record loading and preparation timings for each batch.",
+    )
+    parser.add_argument(
+        "--enable-plots",
+        action=argparse.BooleanOptionalAction,
+        default=ENABLE_PLOTS,
+        help="Generate UMAP plots of the resulting dataset after evaluation.",
     )
     args = parser.parse_args()
-    batch_analysis = args.batch_analysis
+    PRELOAD_NCHUNKS = args.preload_nchunks
+    BATCH_SIZE = args.batch_size
+    BATCH_ANALYSIS = args.batch_analysis
+    ENABLE_PLOTS = args.enable_plots
 
     pyro.set_rng_seed(0)
 
@@ -385,11 +414,11 @@ def main():
 
     print("Model training.")
     start_ns = time.perf_counter_ns()
-    cvae, records = train_model(dataset, encoder_study, encoder_celltype, batch_analysis)
+    cvae, records = train_model(dataset, encoder_study, encoder_celltype)
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     print(f"Took: {elapsed_s:.3f} seconds.")
 
-    store_performance_data(records, batch_analysis)
+    store_performance_data(records)
 
     print("Evaluating the results.")
     start_ns = time.perf_counter_ns()
@@ -397,7 +426,7 @@ def main():
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     print(f"Took: {elapsed_s:.3f} seconds.")
 
-    if GENERATE_PLOTS:
+    if ENABLE_PLOTS:
         generate_plots(dataset)
 
 
