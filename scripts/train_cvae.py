@@ -1,4 +1,6 @@
 import argparse
+import logging
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,8 +19,12 @@ from anndata.acc import A
 from sklearn.preprocessing import OneHotEncoder
 from torch import nn
 
+logger = logging.getLogger(__name__)
+
 # Global constants
 LABELS = "celltype.l1"
+
+#Global variables
 LATENT_DIM = 20
 NUM_EPOCHS = 250
 
@@ -288,7 +294,7 @@ def train_model(dataset, encoder_study, encoder_celltype):
             epoch, records
         )
         if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
-            print(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
+            logger.info(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
 
     return cvae, records
 
@@ -329,7 +335,7 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
     dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[LABELS]
 
     accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
-    print(f"Accuracy: {accuracy:.4f}")
+    logger.info(f"Accuracy: {accuracy:.4f}")
 
 def generate_plots(dataset):
     sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])
@@ -338,11 +344,7 @@ def generate_plots(dataset):
     sc.pl.umap(dataset, color=["dataset"])
     sc.pl.umap(dataset, color="cell_type_joint")
 
-def store_performance_data(records):
-    output_dir = PROJECT_ROOT / Path("results")
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def store_performance_data(records, output_dir, timestamp):
 
     if BATCH_ANALYSIS:
         sync = "_batch"
@@ -355,9 +357,11 @@ def store_performance_data(records):
         output_path,
         index=False,
     )
-    print(f"Timings generated into {output_path}.")
+    logger.info(f"Timings generated into {output_path}.")
 
 def main():
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     global NUM_EPOCHS
     global LATENT_DIM
     global PRELOAD_NCHUNKS
@@ -368,16 +372,16 @@ def main():
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
-        "--num-epochs",
-        type=int,
-        default=NUM_EPOCHS,
-        help="Number of training epochs (default: %(default)s).",
-    )
-    parser.add_argument(
         "--latent-dim",
         type=int,
         default=LATENT_DIM,
         help="Dimensionality of the latent space (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--num-epochs",
+        type=int,
+        default=NUM_EPOCHS,
+        help="Number of training epochs (default: %(default)s).",
     )
     parser.add_argument(
         "--preload-nchunks",
@@ -404,23 +408,45 @@ def main():
         help="Generate UMAP plots of the resulting dataset after evaluation.",
     )
     args = parser.parse_args()
-    NUM_EPOCHS = args.num_epochs
     LATENT_DIM = args.latent_dim
+    NUM_EPOCHS = args.num_epochs
     PRELOAD_NCHUNKS = args.preload_nchunks
     BATCH_SIZE = args.batch_size
     BATCH_ANALYSIS = args.batch_analysis
     ENABLE_PLOTS = args.enable_plots
+
+    output_dir = PROJECT_ROOT / Path("results")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    logger.setLevel(logging.INFO)
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    logger.addHandler(console_handler)
+
+    metadata_path = output_dir / f"{timestamp}_metadata.log"
+    file_handler = logging.FileHandler(metadata_path, encoding="utf-8")
+    logger.addHandler(file_handler)
+
+    logger.info(f"Timestamp: {timestamp}")
+    logger.info("Run settings:")
+    logger.info(f"latent-dim: {LATENT_DIM}")
+    logger.info(f"num-epochs: {NUM_EPOCHS}")
+    logger.info(f"preload-nchunks: {PRELOAD_NCHUNKS}")
+    logger.info(f"batch-size: {BATCH_SIZE}")
+
+    logger.info(f"batch-analysis: {BATCH_ANALYSIS}")
+    logger.info(f"enable-plots: {ENABLE_PLOTS}")
 
     pyro.set_rng_seed(0)
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available. Exiting.")
 
-    print("Preparing data.")
+    logger.info("Preparing data.")
     start_ns = time.perf_counter_ns()
     dataset, pbmc = prepare_data()
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
-    print(f"Took: {elapsed_s:.3f} seconds.")
+    logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
     encoder_study.fit(dataset.obs["orig.ident"].to_numpy()[:, None])
@@ -428,19 +454,19 @@ def main():
     encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
     encoder_celltype.fit(pbmc.obs[LABELS].to_numpy()[:, None])
 
-    print("Model training.")
+    logger.info("Model training.")
     start_ns = time.perf_counter_ns()
     cvae, records = train_model(dataset, encoder_study, encoder_celltype)
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
-    print(f"Took: {elapsed_s:.3f} seconds.")
+    logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
-    store_performance_data(records)
+    store_performance_data(records, output_dir, timestamp)
 
-    print("Evaluating the results.")
+    logger.info("Evaluating the results.")
     start_ns = time.perf_counter_ns()
     evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype)
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
-    print(f"Took: {elapsed_s:.3f} seconds.")
+    logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     if ENABLE_PLOTS:
         generate_plots(dataset)
