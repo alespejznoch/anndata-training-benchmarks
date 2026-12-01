@@ -358,6 +358,8 @@ def store_performance_data(records):
     print(f"Timings generated into {output_path}.")
 
 def main():
+    global NUM_EPOCHS
+    global LATENT_DIM
     global PRELOAD_NCHUNKS
     global BATCH_SIZE
     global BATCH_ANALYSIS
@@ -365,6 +367,18 @@ def main():
 
     parser = argparse.ArgumentParser()
 
+    parser.add_argument(
+        "--num-epochs",
+        type=int,
+        default=NUM_EPOCHS,
+        help="Number of training epochs (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--latent-dim",
+        type=int,
+        default=LATENT_DIM,
+        help="Dimensionality of the latent space (default: %(default)s).",
+    )
     parser.add_argument(
         "--preload-nchunks",
         type=int,
@@ -390,6 +404,8 @@ def main():
         help="Generate UMAP plots of the resulting dataset after evaluation.",
     )
     args = parser.parse_args()
+    NUM_EPOCHS = args.num_epochs
+    LATENT_DIM = args.latent_dim
     PRELOAD_NCHUNKS = args.preload_nchunks
     BATCH_SIZE = args.batch_size
     BATCH_ANALYSIS = args.batch_analysis
