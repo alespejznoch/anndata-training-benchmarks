@@ -138,6 +138,55 @@ def download(url, fname, sha_hash):
         )
     )
 
+def prepare_data():
+    covid_path = download(
+        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/cite_covid_full.h5ad",
+        "covid_cite.h5ad",
+        "cb9745b2d642459926194961f34110a17c16ef6b11777304a3478e12bd682657",
+    )
+
+    pbmc_path = download(
+        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/pbmc_seurat_v4.h5ad",
+        "pbmc_seurat_v4.h5ad",
+        "c3b0100a6ce27beb64eff53692e09f98da2a58cfdfea08d15ff204f834b41396",
+    )
+
+    covid = ad.read_h5ad(covid_path)
+    pbmc = ad.read_h5ad(pbmc_path)
+
+    covid.obs["size_factors"] = np.asarray(covid.X.sum(1)).ravel()
+    pbmc.obs["size_factors"] = np.asarray(pbmc.X.sum(1)).ravel()
+
+    sc.pp.highly_variable_genes(
+        pbmc,
+        n_top_genes=4000,
+        flavor="seurat_v3",
+        batch=A.obs["orig.ident"],
+        subset=True,
+    )
+
+    dataset = ad.concat(
+        {"covid": covid, "pbmc": pbmc},
+        join="inner",
+        label="dataset",
+    )
+
+    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype(str)
+    dataset.obs.loc[covid.obs_names, "orig.ident"] = covid.obs["set"]
+    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype("category")
+
+    dataset.obs["size_factors"] = dataset.X.sum(1)
+
+    labels = LABELS
+
+    dataset.obs[labels] = pd.concat(
+        [
+            pd.Series(index=covid.obs_names, data=["not-annotated"] * covid.shape[0]),
+            pbmc.obs[labels].astype("str"),
+        ]
+    ).astype("category")
+
+    return dataset, pbmc
 
 def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes,
                 epoch_count, records):
@@ -205,58 +254,6 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
     total_epoch_loss_train = epoch_loss / normalizer_train
 
     return total_epoch_loss_train
-
-
-def prepare_data():
-    covid_path = download(
-        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/cite_covid_full.h5ad",
-        "covid_cite.h5ad",
-        "cb9745b2d642459926194961f34110a17c16ef6b11777304a3478e12bd682657",
-    )
-
-    pbmc_path = download(
-        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/pbmc_seurat_v4.h5ad",
-        "pbmc_seurat_v4.h5ad",
-        "c3b0100a6ce27beb64eff53692e09f98da2a58cfdfea08d15ff204f834b41396",
-    )
-
-    covid = ad.read_h5ad(covid_path)
-    pbmc = ad.read_h5ad(pbmc_path)
-
-    covid.obs["size_factors"] = np.asarray(covid.X.sum(1)).ravel()
-    pbmc.obs["size_factors"] = np.asarray(pbmc.X.sum(1)).ravel()
-
-    sc.pp.highly_variable_genes(
-        pbmc,
-        n_top_genes=4000,
-        flavor="seurat_v3",
-        batch=A.obs["orig.ident"],
-        subset=True,
-    )
-
-    dataset = ad.concat(
-        {"covid": covid, "pbmc": pbmc},
-        join="inner",
-        label="dataset",
-    )
-
-    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype(str)
-    dataset.obs.loc[covid.obs_names, "orig.ident"] = covid.obs["set"]
-    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype("category")
-
-    dataset.obs["size_factors"] = dataset.X.sum(1)
-
-    labels = LABELS
-
-    dataset.obs[labels] = pd.concat(
-        [
-            pd.Series(index=covid.obs_names, data=["not-annotated"] * covid.shape[0]),
-            pbmc.obs[labels].astype("str"),
-        ]
-    ).astype("category")
-
-    return dataset, pbmc
-
 
 def train_model(dataset, encoder_study, encoder_celltype):
 
