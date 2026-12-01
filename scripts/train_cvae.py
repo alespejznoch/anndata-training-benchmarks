@@ -359,16 +359,7 @@ def store_performance_data(records, output_dir, timestamp):
     )
     logger.info(f"Timings generated into {output_path}.")
 
-def main():
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    global NUM_EPOCHS
-    global LATENT_DIM
-    global PRELOAD_NCHUNKS
-    global BATCH_SIZE
-    global BATCH_ANALYSIS
-    global ENABLE_PLOTS
-
+def parse_args():
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
@@ -407,7 +398,29 @@ def main():
         default=ENABLE_PLOTS,
         help="Generate UMAP plots of the resulting dataset after evaluation.",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
+
+def init_logger(output_dir, timestamp):
+    logger.setLevel(logging.INFO)
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    logger.addHandler(console_handler)
+
+    metadata_path = output_dir / f"{timestamp}_metadata.log"
+    file_handler = logging.FileHandler(metadata_path, encoding="utf-8")
+    logger.addHandler(file_handler)
+
+def main():
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    global NUM_EPOCHS
+    global LATENT_DIM
+    global PRELOAD_NCHUNKS
+    global BATCH_SIZE
+    global BATCH_ANALYSIS
+    global ENABLE_PLOTS
+
+    args = parse_args()
     LATENT_DIM = args.latent_dim
     NUM_EPOCHS = args.num_epochs
     PRELOAD_NCHUNKS = args.preload_nchunks
@@ -418,14 +431,7 @@ def main():
     output_dir = PROJECT_ROOT / Path("results")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    logger.setLevel(logging.INFO)
-
-    console_handler = logging.StreamHandler(sys.stdout)
-    logger.addHandler(console_handler)
-
-    metadata_path = output_dir / f"{timestamp}_metadata.log"
-    file_handler = logging.FileHandler(metadata_path, encoding="utf-8")
-    logger.addHandler(file_handler)
+    init_logger(output_dir, timestamp)
 
     logger.info(f"Timestamp: {timestamp}")
     logger.info("Run settings:")
