@@ -9,7 +9,6 @@ import anndata as ad
 import cupy as cp
 import numpy as np
 import pandas as pd
-import pooch
 import pyro
 import pyro.distributions as dist
 import scanpy as sc
@@ -119,38 +118,7 @@ class CVAE(nn.Module):
                 pyro.sample("Class", dist.OneHotCategorical(probs=classes_probs))
 
 
-def download(url, fname, sha_hash):
-    data_dir = PROJECT_ROOT / Path("data")
-    data_dir.mkdir(parents=True, exist_ok=True)
-
-    return Path(
-        pooch.retrieve(
-            url=url,
-            known_hash=sha_hash,
-            fname=fname,
-            path=data_dir,
-            downloader=pooch.HTTPDownloader(
-                progressbar=True,
-                chunk_size=1024,
-                timeout=120,
-                headers={"User-Agent": "an/ndata/1.0.0 (https://github.com/scverse/anndata)"},
-            ),
-        )
-    )
-
-def prepare_data():
-    covid_path = download(
-        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/cite_covid_full.h5ad",
-        "covid_cite.h5ad",
-        "cb9745b2d642459926194961f34110a17c16ef6b11777304a3478e12bd682657",
-    )
-
-    pbmc_path = download(
-        "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/anndata/pbmc_seurat_v4.h5ad",
-        "pbmc_seurat_v4.h5ad",
-        "c3b0100a6ce27beb64eff53692e09f98da2a58cfdfea08d15ff204f834b41396",
-    )
-
+def prepare_data(covid_path, pbmc_path):
     covid = ad.read_h5ad(covid_path)
     pbmc = ad.read_h5ad(pbmc_path)
 
@@ -360,6 +328,18 @@ def parse_args():
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
+        "--covid-path",
+        type=Path,
+        required=True,
+        help="Path to the COVID input file.",
+    )
+    parser.add_argument(
+        "--pbmc-path",
+        type=Path,
+        required=True,
+        help="Path to the PBMC input file.",
+    )
+    parser.add_argument(
         "--latent-dim",
         type=int,
         default=LATENT_DIM,
@@ -432,6 +412,8 @@ def main():
 
     logger.info(f"Timestamp: {timestamp}")
     logger.info("Run settings:")
+    logger.info(f"covid-path: {args.covid_path}")
+    logger.info(f"pbmc-path: {args.pbmc_path}")
     logger.info(f"latent-dim: {LATENT_DIM}")
     logger.info(f"num-epochs: {NUM_EPOCHS}")
     logger.info(f"preload-nchunks: {PRELOAD_NCHUNKS}")
@@ -447,7 +429,7 @@ def main():
 
     logger.info("Preparing data.")
     start_ns = time.perf_counter_ns()
-    dataset, pbmc = prepare_data()
+    dataset, pbmc = prepare_data(args.covid_path, args.pbmc_path)
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
