@@ -15,6 +15,7 @@ import scanpy as sc
 import torch
 from annbatch import Loader
 from anndata.acc import A
+from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder
 from torch import nn
 
@@ -117,6 +118,80 @@ class CVAE(nn.Module):
                 classes_probs = self.classifier(z).softmax(dim=-1)
                 pyro.sample("Class", dist.OneHotCategorical(probs=classes_probs))
 
+def split_train_validation(dataset, validation_fraction=0.2, seed=0):
+    pbmc_mask = (dataset.obs["dataset"] == "pbmc").to_numpy()
+    pbmc_indices = np.flatnonzero(pbmc_mask)
+    pbmc_obs = dataset.obs.iloc[pbmc_indices]
+
+    # combine both to keep all combinations in both datasets
+    split_strata = (
+        pbmc_obs["orig.ident"].astype(str)
+        + "__"
+        + pbmc_obs[LABELS].astype(str)
+    ).to_numpy()
+
+    stratum_counts = pd.Series(split_strata).value_counts()
+    rare_strata = stratum_counts[stratum_counts < 2]
+
+    if not rare_strata.empty:
+        raise ValueError(
+            "Cannot perform stratified splitting because some "
+            f"orig.ident/{LABELS} combinations contain fewer than 2 cells: "
+            f"{rare_strata.to_dict()}"
+        )
+
+    _, validation_pbmc_indices = train_test_split(
+        pbmc_indices,
+        test_size=validation_fraction,
+        random_state=seed,
+        stratify=split_strata,
+    )
+
+    validation_mask = np.zeros(dataset.n_obs, dtype=bool)
+    validation_mask[validation_pbmc_indices] = True
+
+    training_dataset = dataset[~validation_mask].copy()
+    validation_dataset = dataset[validation_mask].copy()
+
+    training_batches = set(
+        training_dataset.obs["orig.ident"].astype(str)
+    )
+    validation_batches = set(
+        validation_dataset.obs["orig.ident"].astype(str)
+    )
+    missing_batches = validation_batches - training_batches
+
+    if missing_batches:
+        raise ValueError(
+            f"Validation contains batches absent from training: {missing_batches}"
+        )
+
+    training_pbmc_mask = (
+        training_dataset.obs["dataset"] == "pbmc"
+    ).to_numpy()
+    training_classes = set(
+        training_dataset.obs.loc[
+            training_pbmc_mask,
+            LABELS,
+        ].astype(str)
+    )
+    validation_classes = set(
+        validation_dataset.obs[LABELS].astype(str)
+    )
+    missing_classes = validation_classes - training_classes
+
+    if missing_classes:
+        raise ValueError(
+            f"Validation contains cell types absent from training: {missing_classes}"
+        )
+
+    logger.info(f"Training cells: {training_dataset.n_obs}")
+    logger.info(f"Validation cells: {validation_dataset.n_obs}")
+    logger.info("Training batch counts:\n%s",
+                training_dataset.obs["orig.ident"].value_counts())
+    logger.info("Validation batch counts:\n%s",
+                validation_dataset.obs["orig.ident"].value_counts())
+    return training_dataset, validation_dataset
 
 def prepare_data(covid_path, pbmc_path):
     covid = ad.read_h5ad(covid_path)
@@ -265,22 +340,68 @@ def evaluate_epoch(
 
     return epoch_loss / evaluation_loader.n_obs
 
-def train_model(dataset, encoder_study, encoder_celltype):
+def evaluate_accuracy(
+    cvae,
+    evaluation_loader,
+    encoder_study,
+    encoder_celltype,
+):
+    was_training = cvae.training
+    cvae.eval()
 
-    loader = Loader(
-        chunk_size=1, preload_nchunks=PRELOAD_NCHUNKS, batch_size=BATCH_SIZE,
-        shuffle=True, preload_to_gpu=True, to="torch"
-    ).add_adata(dataset)
+    correct_predictions = torch.tensor(0).cuda()
+
+    with torch.no_grad():
+        for batch in evaluation_loader:
+            latents = cvae.encoder(
+                batch["X"].to_dense(),
+                torch.tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
+            )[:, : cvae.latent_dim].detach()
+
+            predict = cvae.classifier(latents).detach()
+
+            true_classes = torch.tensor(encoder_celltype.transform(batch["obs"][LABELS].to_numpy()[:, None])).cuda()
+
+            correct_predictions += (predict.argmax(dim=-1) == true_classes.argmax(dim=-1)).sum()
+
+    cvae.train(was_training)
+
+    return correct_predictions.item() / evaluation_loader.n_obs
+
+def train_model(
+        training_dataset,
+        validation_dataset,
+        encoder_study,
+        encoder_celltype
+):
+
+    training_loader = Loader(
+        chunk_size=1,
+        preload_nchunks=PRELOAD_NCHUNKS,
+        batch_size=BATCH_SIZE,
+        shuffle=True,
+        preload_to_gpu=True,
+        to="torch"
+    ).add_adata(training_dataset)
+
+    validation_loader = Loader(
+        chunk_size=1,
+        preload_nchunks=4096,
+        batch_size=4096,
+        shuffle=False,
+        preload_to_gpu=True,
+        to="torch",
+    ).add_adata(validation_dataset)
 
     pyro.clear_param_store()
     torch.set_float32_matmul_precision("high")
 
-    n_conds = len(dataset.obs["orig.ident"].values.categories)
-    n_classes = len(dataset.obs[LABELS].values.categories) - 1
+    n_conds = len(training_dataset.obs["orig.ident"].values.categories)
+    n_classes = len(training_dataset.obs[LABELS].values.categories) - 1
 
     latent_dim = LATENT_DIM
 
-    cvae = CVAE(dataset.shape[1], n_conds=n_conds, n_classes=n_classes, hidden_dims=[1280, 256], latent_dim=latent_dim)
+    cvae = CVAE(training_dataset.shape[1], n_conds=n_conds, n_classes=n_classes, hidden_dims=[1280, 256], latent_dim=latent_dim)
     cvae.cuda()
 
     optimizer = pyro.optim.Adam({"lr": 1e-3})
@@ -298,24 +419,31 @@ def train_model(dataset, encoder_study, encoder_celltype):
 
     for epoch in range(NUM_EPOCHS):
         online_train_loss = train_epoch(
-            svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, LABELS, n_classes,
+            svi_sup, svi_unsup, training_loader, encoder_study, encoder_celltype, LABELS, n_classes,
             epoch, records
         )
-        if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
+        if epoch % 10 == 0 or epoch == NUM_EPOCHS - 1:
             evaluated_train_loss = evaluate_epoch(
                 cvae,
                 svi_sup,
                 svi_unsup,
-                loader,
+                training_loader,
                 encoder_study,
                 encoder_celltype,
                 LABELS,
                 n_classes,
             )
+            validation_accuracy = evaluate_accuracy(
+                cvae,
+                validation_loader,
+                encoder_study,
+                encoder_celltype,
+            )
             logger.info(
                 f"[epoch {epoch:03d}] "
                 f"online training loss: {online_train_loss:.4f} | "
-                f"evaluated training loss: {evaluated_train_loss:.4f}"
+                f"evaluated training loss: {evaluated_train_loss:.4f} | "
+                f"validation accuracy: {validation_accuracy:.4f}"
             )
 
     torch.cuda.empty_cache()
@@ -489,18 +617,29 @@ def main():
     logger.info("Preparing data.")
     start_ns = time.perf_counter_ns()
     dataset, pbmc = prepare_data(args.covid_path, args.pbmc_path)
+    training_dataset, validation_dataset = split_train_validation(
+        dataset,
+        validation_fraction=0.2,
+        seed=0,
+    )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    encoder_study.fit(dataset.obs["orig.ident"].to_numpy()[:, None])
+    encoder_study.fit(training_dataset.obs["orig.ident"].to_numpy()[:, None])
 
     encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    encoder_celltype.fit(pbmc.obs[LABELS].to_numpy()[:, None])
+    training_pbmc_mask = (training_dataset.obs["dataset"] == "pbmc").to_numpy()
+    encoder_celltype.fit(
+        training_dataset.obs.loc[
+            training_pbmc_mask,
+            LABELS,
+        ].to_numpy()[:, None]
+    )
 
     logger.info("Model training.")
     start_ns = time.perf_counter_ns()
-    cvae, records = train_model(dataset, encoder_study, encoder_celltype)
+    cvae, records = train_model(training_dataset, validation_dataset, encoder_study, encoder_celltype)
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     # TODO: reduce by time spent on evaluation run
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
