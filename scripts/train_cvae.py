@@ -319,6 +319,7 @@ def evaluate_epoch(
     n_classes,
 ):
 
+    was_training = cvae.training
     cvae.eval()
     epoch_loss = 0.0
 
@@ -337,6 +338,8 @@ def evaluate_epoch(
 
                 epoch_loss += svi_sup.evaluate_loss(X[sup_idx], *sup_data.values())
                 epoch_loss += svi_unsup.evaluate_loss(X[~sup_idx], *unsup_data.values())
+
+    cvae.train(was_training)
 
     return epoch_loss / evaluation_loader.n_obs
 
