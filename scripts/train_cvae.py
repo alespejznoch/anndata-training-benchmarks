@@ -156,6 +156,34 @@ def prepare_data(covid_path, pbmc_path):
 
     return dataset, pbmc
 
+def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
+    sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
+    X = batch["X"].to_dense().int()
+    cols = ["orig.ident", labels, "size_factors"]
+    obs_dict = batch["obs"][cols].to_dict("series")
+    obs_dict["size_factors"] = torch.tensor(obs_dict["size_factors"].to_numpy()).cuda()
+    obs_dict["orig.ident"] = torch.tensor(
+        encoder_study.transform(obs_dict["orig.ident"].to_numpy()[:, None])
+    ).cuda()
+
+    # supervised step for the labeled cells
+    sup_data = {
+        "orig.ident": obs_dict["orig.ident"][sup_idx],
+        labels: torch.tensor(encoder_celltype.transform(obs_dict[labels].loc[sup_idx].to_numpy()[:, None])).cuda(),
+        "size_factors": obs_dict["size_factors"][sup_idx],
+        "supervised": True,
+    }
+
+    # unsupervised step for unlabelled cells
+    unsup_data = {
+        "orig.ident": obs_dict["orig.ident"][~sup_idx],
+        labels: torch.empty(((~sup_idx).sum(), n_classes)).cuda(),
+        "size_factors": obs_dict["size_factors"][~sup_idx],
+        "supervised": False,
+    }
+
+    return X, sup_idx, sup_data, unsup_data
+
 def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes,
                 epoch_count, records):
     epoch_loss = 0.0
@@ -179,31 +207,13 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
             record["load_s"] = (time.perf_counter_ns() - start_ns) / 1e9
 
         start_ns = time.perf_counter_ns()
-        # select indices of labeled cells
-        sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
-        X = batch["X"].to_dense().int()
-        cols = ["orig.ident", labels, "size_factors"]
-        obs_dict = batch["obs"][cols].to_dict("series")
-        obs_dict["size_factors"] = torch.tensor(obs_dict["size_factors"].to_numpy()).cuda()
-        obs_dict["orig.ident"] = torch.tensor(
-            encoder_study.transform(obs_dict["orig.ident"].to_numpy()[:, None])
-        ).cuda()
-
-        # supervised step for the labeled cells
-        sup_data = {
-            "orig.ident": obs_dict["orig.ident"][sup_idx],
-            labels: torch.tensor(encoder_celltype.transform(obs_dict[labels].loc[sup_idx].to_numpy()[:, None])).cuda(),
-            "size_factors": obs_dict["size_factors"][sup_idx],
-            "supervised": True,
-        }
-
-        # do unsupervised step for unlabelled cells
-        unsup_data = {
-            "orig.ident": obs_dict["orig.ident"][~sup_idx],
-            labels: torch.empty(((~sup_idx).sum(), n_classes)).cuda(),
-            "size_factors": obs_dict["size_factors"][~sup_idx],
-            "supervised": False,
-        }
+        X, sup_idx, sup_data, unsup_data = prepare_batch(
+            batch,
+            encoder_study,
+            encoder_celltype,
+            labels,
+            n_classes,
+        )
 
         if BATCH_ANALYSIS:
             synchronize_gpu()
@@ -223,10 +233,43 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
 
     return total_epoch_loss_train
 
+def evaluate_epoch(
+    cvae,
+    svi_sup,
+    svi_unsup,
+    evaluation_loader,
+    encoder_study,
+    encoder_celltype,
+    labels,
+    n_classes,
+):
+
+    cvae.eval()
+    epoch_loss = 0.0
+
+    with torch.random.fork_rng():
+        torch.manual_seed(0)
+
+        with torch.no_grad():
+            for batch in evaluation_loader:
+                X, sup_idx, sup_data, unsup_data = prepare_batch(
+                    batch,
+                    encoder_study,
+                    encoder_celltype,
+                    labels,
+                    n_classes,
+                )
+
+                epoch_loss += svi_sup.evaluate_loss(X[sup_idx], *sup_data.values())
+                epoch_loss += svi_unsup.evaluate_loss(X[~sup_idx], *unsup_data.values())
+
+    return epoch_loss / evaluation_loader.n_obs
+
 def train_model(dataset, encoder_study, encoder_celltype):
 
     loader = Loader(
-        chunk_size=1, preload_nchunks=PRELOAD_NCHUNKS, batch_size=BATCH_SIZE, shuffle=True, preload_to_gpu=True, to="torch"
+        chunk_size=1, preload_nchunks=PRELOAD_NCHUNKS, batch_size=BATCH_SIZE,
+        shuffle=True, preload_to_gpu=True, to="torch"
     ).add_adata(dataset)
 
     pyro.clear_param_store()
@@ -254,12 +297,26 @@ def train_model(dataset, encoder_study, encoder_celltype):
     records = []
 
     for epoch in range(NUM_EPOCHS):
-        total_epoch_loss_train = train_epoch(
+        online_train_loss = train_epoch(
             svi_sup, svi_unsup, loader, encoder_study, encoder_celltype, LABELS, n_classes,
             epoch, records
         )
         if epoch % 40 == 0 or epoch == NUM_EPOCHS - 1:
-            logger.info(f"[epoch {epoch:03d}]  average training loss: {total_epoch_loss_train:.4f}")
+            evaluated_train_loss = evaluate_epoch(
+                cvae,
+                svi_sup,
+                svi_unsup,
+                loader,
+                encoder_study,
+                encoder_celltype,
+                LABELS,
+                n_classes,
+            )
+            logger.info(
+                f"[epoch {epoch:03d}] "
+                f"online training loss: {online_train_loss:.4f} | "
+                f"evaluated training loss: {evaluated_train_loss:.4f}"
+            )
 
     return cvae, records
 
@@ -443,6 +500,7 @@ def main():
     start_ns = time.perf_counter_ns()
     cvae, records = train_model(dataset, encoder_study, encoder_celltype)
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
+    # TODO: reduce by time spent on evaluation run
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     store_performance_data(records, output_dir, timestamp)
