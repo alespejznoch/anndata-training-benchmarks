@@ -130,7 +130,7 @@ wheels = [
 
 [[package]]
 name = "annbatch"
-version = "0.3.1"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anndata", extra = ["lazy"] },
@@ -142,14 +142,14 @@ dependencies = [
     { name = "tqdm" },
     { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/6f/fb92b2b0cc9554df4dcdc0683748571cbcb8404b36c679e27cfc97aba208/annbatch-0.3.1.tar.gz", hash = "sha256:4e26d8247e7681324c8950357af7fab4d2f6df7edc1a752194d7f7bd607bae77", size = 203938, upload-time = "2026-10-06T18:48:39.538Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/be/dec9ae3069b76d926dcfe9b090fb885242307ab573a95add7af914bcc85f/annbatch-0.4.0.tar.gz", hash = "sha256:8ed5a9e765ed2173ae708d72650d404270a01dde4d387f1bba40e021971c329e", size = 204650, upload-time = "2026-11-30T20:21:52.43Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/76/47/cc189bb7d06e6b216762e84e97cc2e5201492310ce01c641b43699decd33/annbatch-0.3.1-py3-none-any.whl", hash = "sha256:5c8895b8712afb520741a7cee28600539a1ad37b286e871930efd8d132167c0c", size = 56031, upload-time = "2026-10-06T18:48:37.932Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/e7/dd671d80a071e0db53265ed4e224b3dbfc1744fbc15ae844dc537b8d9878/annbatch-0.4.0-py3-none-any.whl", hash = "sha256:f4a086f10cc0e6615db2ef485df92da380897ef85338b21f118016f3f7725e25", size = 55916, upload-time = "2026-11-30T20:21:51.036Z" },
 ]
 
 [[package]]
 name = "anndata"
-version = "0.13.4"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "array-api-compat" },
@@ -164,9 +164,9 @@ dependencies = [
     { name = "typing-extensions", marker = "python_full_version < '3.15'" },
     { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/27/94/ded0e45490ad65d1232d3bc3bc618fb24d33d8e87653baca1553074261be/anndata-0.13.4.tar.gz", hash = "sha256:fadee3955b4b826dd23d9c0aa296147d8624f8222210b6c8abc3c115a111dce4", size = 2376085, upload-time = "2026-09-18T12:58:50.131Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/2f/d6cf8a6a369ff32508276a53f3595fb31b96ccce7449d246991b2699eb14/anndata-0.14.0.tar.gz", hash = "sha256:b32b2836a07e2503f1c6ba7af16ca2a55064692607940a6a2f33ea5d760a5086", size = 4075391, upload-time = "2026-12-04T17:18:24.158Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/54/23/f1b1af76bc5a1845d5fcad297e4c460223a7670f1ca15e167d7dcf32aaab/anndata-0.13.4-py3-none-any.whl", hash = "sha256:028c4e4f968a68965d3d0fc465c947890fa8e5aa6d2506104590f46080c7736d", size = 190231, upload-time = "2026-09-18T12:58:48.639Z" },
+    { url = "https://files.pythonhosted.org/packages/be/92/23c221cb6083372832ee3608e8865e04a30e2cd364f868f91afb187119fe/anndata-0.14.0-py3-none-any.whl", hash = "sha256:b99fc94c69fcef364b83d8141a48894d270bc9b890e79c2c0953f4729eff4403", size = 220790, upload-time = "2026-12-04T17:18:22.459Z" },
 ]
 
 [package.optional-dependencies]
@@ -205,8 +205,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "annbatch", specifier = ">=0.3.1" },
-    { name = "anndata", specifier = ">=0.13.4" },
+    { name = "annbatch", specifier = "==0.4.0" },
+    { name = "anndata", specifier = "==0.14.0" },
     { name = "cupy-cuda13x", specifier = ">=14.2.0" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "pandas", specifier = "==3.1.0" },
@@ -2170,14 +2170,14 @@ wheels = [
 
 [[package]]
 name = "scverse-misc"
-version = "0.1.7"
+version = "0.1.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "session-info2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/3f/beabd0ed59483d1f65dc9e23db74449c7f4cd998f6cfaafb32c8e93364f7/scverse_misc-0.1.7.tar.gz", hash = "sha256:c39413f53debc6c0dc2ba0d7fb5bceeff75a5a89eb7f64fcb8a172b80d0ce12b", size = 49862, upload-time = "2026-10-14T08:12:14.853Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/5b/522896aa8635512213b77d3d0282aa3db8cced82e5fa855eb815e39b0062/scverse_misc-0.1.9.tar.gz", hash = "sha256:ee4432204ac8995ac6ce2dcf091f5a21eb5fb344a40abbb354c7407e7e8c0d1b", size = 61039, upload-time = "2026-11-20T15:02:18.157Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/d0/e4479b1916f81b3be32d2edc73e7ddf26958af894dc04cbeccfd1ea0af49/scverse_misc-0.1.7-py3-none-any.whl", hash = "sha256:92fc7f46053979512d6d2b1a6449a8bddb6ffcea8fb4a03cc1fafc58e42b4bd1", size = 26863, upload-time = "2026-10-14T08:12:13.595Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/72/4bdf5fb26bf3811ec2a25ecc14a3a00451c63a83b45f22457a6995345d3d/scverse_misc-0.1.9-py3-none-any.whl", hash = "sha256:8461cf68b901cb14604fd25dbf88544f2016345137d615379e5b694dea62752a", size = 32108, upload-time = "2026-11-20T15:02:16.854Z" },
 ]
 
 [package.optional-dependencies]
