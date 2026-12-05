@@ -318,6 +318,7 @@ def train_model(dataset, encoder_study, encoder_celltype):
                 f"evaluated training loss: {evaluated_train_loss:.4f}"
             )
 
+    torch.cuda.empty_cache()
     return cvae, records
 
 
@@ -325,7 +326,7 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
 
     loader = Loader(
         chunk_size=512,
-        preload_nchunks=8192,
+        preload_nchunks=32,
         batch_size=8192,
         shuffle=False,
         preload_to_gpu=True,
@@ -358,6 +359,7 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
 
     accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
     logger.info(f"Accuracy: {accuracy:.4f}")
+    torch.cuda.empty_cache()
 
 def generate_plots(dataset):
     sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])
