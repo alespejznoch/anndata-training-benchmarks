@@ -523,6 +523,7 @@ def train_model(
     )
 
     records = []
+    evaluation_elapsed_ns = 0
 
     for epoch in range(NUM_EPOCHS):
         online_train_loss = train_epoch(
@@ -530,6 +531,8 @@ def train_model(
             epoch, records
         )
         if epoch % 10 == 0 or epoch == NUM_EPOCHS - 1:
+            synchronize_gpu()
+            evaluation_start_ns = time.perf_counter_ns()
             evaluated_train_loss = evaluate_epoch(
                 cvae,
                 svi_sup,
@@ -546,6 +549,8 @@ def train_model(
                 encoder_study,
                 encoder_celltype,
             )
+            synchronize_gpu()
+            evaluation_elapsed_ns += time.perf_counter_ns() - evaluation_start_ns
             logger.info(
                 f"[epoch {epoch:03d}] "
                 f"online training loss: {online_train_loss:.4f} | "
@@ -554,7 +559,7 @@ def train_model(
             )
 
     torch.cuda.empty_cache()
-    return cvae, records
+    return cvae, records, evaluation_elapsed_ns
 
 
 def evaluate_results(cvae, dataset, encoder_study, encoder_celltype):
@@ -748,14 +753,15 @@ def main():
 
     logger.info("Model training.")
     start_ns = time.perf_counter_ns()
-    cvae, records = train_model(
+    cvae, records, evaluation_elapsed_ns = train_model(
         datasets.training,
         datasets.validation,
         encoder_study,
         encoder_celltype,
     )
-    elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
-    # TODO: reduce by time spent on evaluation run
+    elapsed_s = (
+        time.perf_counter_ns() - start_ns - evaluation_elapsed_ns
+    ) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     store_performance_data(records, output_dir, timestamp)
