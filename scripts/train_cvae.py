@@ -132,21 +132,18 @@ def log_split_summary(
     for name, split_dataset in datasets.items():
         logger.info(f"{name} cells: {split_dataset.n_obs}")
         logger.info(
-            "%s batch counts:\n%s",
+            "%s condition counts:\n%s",
             name,
             split_dataset.obs["orig.ident"].value_counts(),
         )
 
-def split_train_validation(dataset, validation_fraction=0.2, seed=0):
-    pbmc_mask = (dataset.obs["dataset"] == "pbmc").to_numpy()
-    pbmc_indices = np.flatnonzero(pbmc_mask)
-    pbmc_obs = dataset.obs.iloc[pbmc_indices]
+def split_train_validation(pbmc, validation_fraction=0.2, seed=0):
+    pbmc_indices = np.arange(pbmc.n_obs)
 
-    # combine both to keep all combinations in both datasets
     split_strata = (
-        pbmc_obs["orig.ident"].astype(str)
+        pbmc.obs["orig.ident"].astype(str)
         + "__"
-        + pbmc_obs[LABELS].astype(str)
+        + pbmc.obs[LABELS].astype(str)
     ).to_numpy()
 
     stratum_counts = pd.Series(split_strata).value_counts()
@@ -166,36 +163,30 @@ def split_train_validation(dataset, validation_fraction=0.2, seed=0):
         stratify=split_strata,
     )
 
-    validation_mask = np.zeros(dataset.n_obs, dtype=bool)
+    validation_mask = np.zeros(pbmc.n_obs, dtype=bool)
     validation_mask[validation_pbmc_indices] = True
 
-    training_dataset = dataset[~validation_mask].copy()
-    validation_dataset = dataset[validation_mask].copy()
+    training_pbmc = pbmc[~validation_mask].copy()
+    validation_pbmc = pbmc[validation_mask].copy()
 
-    training_batches = set(
-        training_dataset.obs["orig.ident"].astype(str)
+    training_conds = set(
+        training_pbmc.obs["orig.ident"].astype(str)
     )
-    validation_batches = set(
-        validation_dataset.obs["orig.ident"].astype(str)
+    validation_conds = set(
+        validation_pbmc.obs["orig.ident"].astype(str)
     )
-    missing_batches = validation_batches - training_batches
+    missing_conds = validation_conds - training_conds
 
-    if missing_batches:
+    if missing_conds:
         raise ValueError(
-            f"Validation contains batches absent from training: {missing_batches}"
+            f"Validation contains conditions absent from training: {missing_conds}"
         )
 
-    training_pbmc_mask = (
-        training_dataset.obs["dataset"] == "pbmc"
-    ).to_numpy()
     training_classes = set(
-        training_dataset.obs.loc[
-            training_pbmc_mask,
-            LABELS,
-        ].astype(str)
+        training_pbmc.obs[LABELS].astype(str)
     )
     validation_classes = set(
-        validation_dataset.obs[LABELS].astype(str)
+        validation_pbmc.obs[LABELS].astype(str)
     )
     missing_classes = validation_classes - training_classes
 
@@ -204,11 +195,14 @@ def split_train_validation(dataset, validation_fraction=0.2, seed=0):
             f"Validation contains cell types absent from training: {missing_classes}"
         )
 
-    return training_dataset, validation_dataset
+    return training_pbmc, validation_pbmc
 
-def prepare_data(covid_path, pbmc_path):
+def load_data(covid_path, pbmc_path):
     covid = ad.read_h5ad(covid_path)
     pbmc = ad.read_h5ad(pbmc_path)
+
+    covid.obsm.clear()
+    pbmc.obsm.clear()
 
     covid.obs["size_factors"] = np.asarray(covid.X.sum(1)).ravel()
     pbmc.obs["size_factors"] = np.asarray(pbmc.X.sum(1)).ravel()
@@ -221,6 +215,9 @@ def prepare_data(covid_path, pbmc_path):
         subset=True,
     )
 
+    return covid, pbmc
+
+def build_combined_dataset(covid, pbmc):
     dataset = ad.concat(
         {"covid": covid, "pbmc": pbmc},
         join="inner",
@@ -231,18 +228,19 @@ def prepare_data(covid_path, pbmc_path):
     dataset.obs.loc[covid.obs_names, "orig.ident"] = covid.obs["set"]
     dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype("category")
 
-    dataset.obs["size_factors"] = dataset.X.sum(1)
+    dataset.obs["size_factors"] = np.asarray(dataset.X.sum(1)).ravel()
 
-    labels = LABELS
-
-    dataset.obs[labels] = pd.concat(
+    dataset.obs[LABELS] = pd.concat(
         [
-            pd.Series(index=covid.obs_names, data=["not-annotated"] * covid.shape[0]),
-            pbmc.obs[labels].astype("str"),
+            pd.Series(
+                index=covid.obs_names,
+                data=["not-annotated"] * covid.n_obs,
+            ),
+            pbmc.obs[LABELS].astype("str"),
         ]
     ).astype("category")
 
-    return dataset, pbmc
+    return dataset
 
 def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
     sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
@@ -632,25 +630,59 @@ def main():
 
     logger.info("Preparing data.")
     start_ns = time.perf_counter_ns()
-    dataset, pbmc = prepare_data(args.covid_path, args.pbmc_path)
+    covid, pbmc = load_data(
+        args.covid_path,
+        args.pbmc_path,
+    )
+
     validation_fraction = 0.1
     test_fraction = 0.1
-    training_dataset, validation_dataset = split_train_validation(
-        dataset,
+
+    training_pbmc_dataset, validation_dataset = split_train_validation(
+        pbmc,
         validation_fraction=validation_fraction,
         seed=0,
     )
-    relative_test_fraction = (test_fraction / (1.0 - validation_fraction))
-    training_dataset, test_dataset = split_train_validation(
-        training_dataset,
+
+    relative_test_fraction = (
+        test_fraction / (1.0 - validation_fraction)
+    )
+
+    training_pbmc_dataset, test_dataset = split_train_validation(
+        training_pbmc_dataset,
         validation_fraction=relative_test_fraction,
         seed=0,
     )
+
+    training_dataset = build_combined_dataset(
+        covid,
+        training_pbmc_dataset,
+    )
+
+    training_genes = training_dataset.var_names
+
+    validation_dataset = validation_dataset[:, training_genes].copy()
+    validation_dataset.obs["dataset"] = "pbmc"
+    validation_dataset.obs["size_factors"] = np.asarray(
+        validation_dataset.X.sum(1)
+    ).ravel()
+
+    test_dataset = test_dataset[:, training_genes].copy()
+    test_dataset.obs["dataset"] = "pbmc"
+    test_dataset.obs["size_factors"] = np.asarray(
+        test_dataset.X.sum(1)
+    ).ravel()
+
+    dataset = build_combined_dataset(
+        covid,
+        pbmc,
+    )
+
     log_split_summary(
-            training_dataset,
-            validation_dataset,
-            test_dataset,
-        )
+        training_dataset,
+        validation_dataset,
+        test_dataset,
+    )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
