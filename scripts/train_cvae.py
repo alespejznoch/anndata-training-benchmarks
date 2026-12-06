@@ -204,17 +204,6 @@ def load_data(covid_path, pbmc_path):
     covid.obsm.clear()
     pbmc.obsm.clear()
 
-    covid.obs["size_factors"] = np.asarray(covid.X.sum(1)).ravel()
-    pbmc.obs["size_factors"] = np.asarray(pbmc.X.sum(1)).ravel()
-
-    sc.pp.highly_variable_genes(
-        pbmc,
-        n_top_genes=4000,
-        flavor="seurat_v3",
-        batch=A.obs["orig.ident"],
-        subset=True,
-    )
-
     return covid, pbmc
 
 def build_combined_dataset(covid, pbmc):
@@ -654,6 +643,15 @@ def main():
         seed=0,
     )
 
+    # Select genes using only the final training PBMC cells.
+    sc.pp.highly_variable_genes(
+        training_pbmc_dataset,
+        n_top_genes=4000,
+        flavor="seurat_v3",
+        batch=A.obs["orig.ident"],
+        subset=True,
+    )
+
     training_dataset = build_combined_dataset(
         covid,
         training_pbmc_dataset,
@@ -677,6 +675,11 @@ def main():
         covid,
         pbmc,
     )
+
+    dataset = dataset[:, training_genes].copy()
+    dataset.obs["size_factors"] = np.asarray(
+        dataset.X.sum(1)
+    ).ravel()
 
     log_split_summary(
         training_dataset,
