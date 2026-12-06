@@ -2,6 +2,7 @@ import argparse
 import logging
 import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,6 +39,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 def synchronize_gpu():
     cp.cuda.get_current_stream().synchronize()
     torch.cuda.synchronize()
+
+@dataclass
+class PreparedDatasets:
+    training: ad.AnnData
+    validation: ad.AnnData
+    test: ad.AnnData
+    full: ad.AnnData
+    pbmc: ad.AnnData
 
 class MLP(nn.Module):
     def __init__(self, input_dim, hidden_dims, out_dim):
@@ -230,6 +239,75 @@ def build_combined_dataset(covid, pbmc):
     ).astype("category")
 
     return dataset
+
+def prepare_datasets(
+    covid_path,
+    pbmc_path,
+    validation_fraction=0.1,
+    test_fraction=0.1,
+    seed=0,
+):
+    covid, pbmc = load_data(covid_path, pbmc_path)
+
+    training_pbmc_dataset, validation_dataset = split_dataset(
+        pbmc,
+        fraction=validation_fraction,
+        seed=seed,
+    )
+
+    relative_test_fraction = (
+        test_fraction / (1.0 - validation_fraction)
+    )
+
+    training_pbmc_dataset, test_dataset = split_dataset(
+        training_pbmc_dataset,
+        fraction=relative_test_fraction,
+        seed=seed,
+    )
+
+    # Select genes using only the final training PBMC cells.
+    sc.pp.highly_variable_genes(
+        training_pbmc_dataset,
+        n_top_genes=4000,
+        flavor="seurat_v3",
+        batch=A.obs["orig.ident"],
+        subset=True,
+    )
+
+    training_dataset = build_combined_dataset(
+        covid,
+        training_pbmc_dataset,
+    )
+    training_genes = training_dataset.var_names
+
+    validation_dataset = validation_dataset[:, training_genes].copy()
+    validation_dataset.obs["dataset"] = "pbmc"
+    validation_dataset.obs["size_factors"] = np.asarray(
+        validation_dataset.X.sum(axis=1)
+    ).ravel()
+
+    test_dataset = test_dataset[:, training_genes].copy()
+    test_dataset.obs["dataset"] = "pbmc"
+    test_dataset.obs["size_factors"] = np.asarray(
+        test_dataset.X.sum(axis=1)
+    ).ravel()
+
+    full_dataset = build_combined_dataset(
+        covid,
+        pbmc,
+    )
+    full_dataset = full_dataset[:, training_genes].copy()
+    full_dataset.obs["size_factors"] = np.asarray(
+        full_dataset.X.sum(axis=1)
+    ).ravel()
+
+    return PreparedDatasets(
+        training=training_dataset,
+        validation=validation_dataset,
+        test=test_dataset,
+        full=full_dataset,
+        pbmc=pbmc,
+    )
 
 def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
     sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
@@ -619,83 +697,33 @@ def main():
 
     logger.info("Preparing data.")
     start_ns = time.perf_counter_ns()
-    covid, pbmc = load_data(
+    datasets = prepare_datasets(
         args.covid_path,
         args.pbmc_path,
-    )
-
-    validation_fraction = 0.1
-    test_fraction = 0.1
-
-    training_pbmc_dataset, validation_dataset = split_dataset(
-        pbmc,
-        fraction=validation_fraction,
+        validation_fraction=0.1,
+        test_fraction=0.1,
         seed=0,
     )
-
-    relative_test_fraction = (
-        test_fraction / (1.0 - validation_fraction)
-    )
-
-    training_pbmc_dataset, test_dataset = split_dataset(
-        training_pbmc_dataset,
-        fraction=relative_test_fraction,
-        seed=0,
-    )
-
-    # Select genes using only the final training PBMC cells.
-    sc.pp.highly_variable_genes(
-        training_pbmc_dataset,
-        n_top_genes=4000,
-        flavor="seurat_v3",
-        batch=A.obs["orig.ident"],
-        subset=True,
-    )
-
-    training_dataset = build_combined_dataset(
-        covid,
-        training_pbmc_dataset,
-    )
-
-    training_genes = training_dataset.var_names
-
-    validation_dataset = validation_dataset[:, training_genes].copy()
-    validation_dataset.obs["dataset"] = "pbmc"
-    validation_dataset.obs["size_factors"] = np.asarray(
-        validation_dataset.X.sum(1)
-    ).ravel()
-
-    test_dataset = test_dataset[:, training_genes].copy()
-    test_dataset.obs["dataset"] = "pbmc"
-    test_dataset.obs["size_factors"] = np.asarray(
-        test_dataset.X.sum(1)
-    ).ravel()
-
-    dataset = build_combined_dataset(
-        covid,
-        pbmc,
-    )
-
-    dataset = dataset[:, training_genes].copy()
-    dataset.obs["size_factors"] = np.asarray(
-        dataset.X.sum(1)
-    ).ravel()
 
     log_split_summary(
-        training_dataset,
-        validation_dataset,
-        test_dataset,
+        datasets.training,
+        datasets.validation,
+        datasets.test,
     )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    encoder_study.fit(training_dataset.obs["orig.ident"].to_numpy()[:, None])
+    encoder_study.fit(
+        datasets.training.obs["orig.ident"].to_numpy()[:, None]
+    )
 
     encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    training_pbmc_mask = (training_dataset.obs["dataset"] == "pbmc").to_numpy()
+    training_pbmc_mask = (
+        datasets.training.obs["dataset"] == "pbmc"
+    ).to_numpy()
     encoder_celltype.fit(
-        training_dataset.obs.loc[
+        datasets.training.obs.loc[
             training_pbmc_mask,
             LABELS,
         ].to_numpy()[:, None]
@@ -703,7 +731,12 @@ def main():
 
     logger.info("Model training.")
     start_ns = time.perf_counter_ns()
-    cvae, records = train_model(training_dataset, validation_dataset, encoder_study, encoder_celltype)
+    cvae, records = train_model(
+        datasets.training,
+        datasets.validation,
+        encoder_study,
+        encoder_celltype,
+    )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     # TODO: reduce by time spent on evaluation run
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
@@ -717,7 +750,7 @@ def main():
         shuffle=False,
         preload_to_gpu=True,
         to="torch",
-    ).add_adata(test_dataset)
+    ).add_adata(datasets.test)
 
     test_accuracy = evaluate_accuracy(
         cvae,
@@ -729,12 +762,18 @@ def main():
 
     logger.info("Evaluating the results.")
     start_ns = time.perf_counter_ns()
-    evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype)
+    evaluate_results(
+        cvae,
+        datasets.full,
+        datasets.pbmc,
+        encoder_study,
+        encoder_celltype,
+    )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     if ENABLE_PLOTS:
-        generate_plots(dataset)
+        generate_plots(datasets.full)
 
 
 if __name__ == "__main__":
