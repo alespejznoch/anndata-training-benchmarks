@@ -118,6 +118,25 @@ class CVAE(nn.Module):
                 classes_probs = self.classifier(z).softmax(dim=-1)
                 pyro.sample("Class", dist.OneHotCategorical(probs=classes_probs))
 
+def log_split_summary(
+    training_dataset,
+    validation_dataset,
+    test_dataset,
+):
+    datasets = {
+        "Training": training_dataset,
+        "Validation": validation_dataset,
+        "Test": test_dataset,
+    }
+
+    for name, split_dataset in datasets.items():
+        logger.info(f"{name} cells: {split_dataset.n_obs}")
+        logger.info(
+            "%s batch counts:\n%s",
+            name,
+            split_dataset.obs["orig.ident"].value_counts(),
+        )
+
 def split_train_validation(dataset, validation_fraction=0.2, seed=0):
     pbmc_mask = (dataset.obs["dataset"] == "pbmc").to_numpy()
     pbmc_indices = np.flatnonzero(pbmc_mask)
@@ -185,12 +204,6 @@ def split_train_validation(dataset, validation_fraction=0.2, seed=0):
             f"Validation contains cell types absent from training: {missing_classes}"
         )
 
-    logger.info(f"Training cells: {training_dataset.n_obs}")
-    logger.info(f"Validation cells: {validation_dataset.n_obs}")
-    logger.info("Training batch counts:\n%s",
-                training_dataset.obs["orig.ident"].value_counts())
-    logger.info("Validation batch counts:\n%s",
-                validation_dataset.obs["orig.ident"].value_counts())
     return training_dataset, validation_dataset
 
 def prepare_data(covid_path, pbmc_path):
@@ -489,7 +502,7 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
     dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[LABELS]
 
     accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
-    logger.info(f"Accuracy: {accuracy:.4f}")
+    logger.info(f"Whole dataset accuracy: {accuracy:.4f}")
     torch.cuda.empty_cache()
 
 def generate_plots(dataset):
@@ -620,11 +633,24 @@ def main():
     logger.info("Preparing data.")
     start_ns = time.perf_counter_ns()
     dataset, pbmc = prepare_data(args.covid_path, args.pbmc_path)
+    validation_fraction = 0.1
+    test_fraction = 0.1
     training_dataset, validation_dataset = split_train_validation(
         dataset,
-        validation_fraction=0.2,
+        validation_fraction=validation_fraction,
         seed=0,
     )
+    relative_test_fraction = (test_fraction / (1.0 - validation_fraction))
+    training_dataset, test_dataset = split_train_validation(
+        training_dataset,
+        validation_fraction=relative_test_fraction,
+        seed=0,
+    )
+    log_split_summary(
+            training_dataset,
+            validation_dataset,
+            test_dataset,
+        )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
@@ -648,6 +674,23 @@ def main():
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     store_performance_data(records, output_dir, timestamp)
+
+    test_loader = Loader(
+        chunk_size=1,
+        preload_nchunks=4096,
+        batch_size=4096,
+        shuffle=False,
+        preload_to_gpu=True,
+        to="torch",
+    ).add_adata(test_dataset)
+
+    test_accuracy = evaluate_accuracy(
+        cvae,
+        test_loader,
+        encoder_study,
+        encoder_celltype,
+    )
+    logger.info(f"Final test accuracy: {test_accuracy:.4f}")
 
     logger.info("Evaluating the results.")
     start_ns = time.perf_counter_ns()
