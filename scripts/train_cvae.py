@@ -24,12 +24,12 @@ logger = logging.getLogger(__name__)
 
 # Global constants
 LABELS = "celltype.l1"
+NUM_EPOCHS = 250
+TARGET_ACCURACY = 0.94
+EVALUATION_INTERVAL_CELLS =  1 * 1E6
 
 #Global variables
 LATENT_DIM = 20
-NUM_EPOCHS = 250
-EVALUATION_INTERVAL_CELLS =  1 * 1E6
-
 PRELOAD_NCHUNKS = 8192
 BATCH_SIZE = 8192
 BATCH_ANALYSIS = False
@@ -562,8 +562,15 @@ def train_model(
                 f"epoch: {epoch:03d} | "
                 f"online loss: {online_train_loss:.4f} | "
                 f"evaluated loss: {evaluated_train_loss:.4f} | "
-                f"accuracy: {accuracy:.4f}"
+                f"accuracy: {accuracy:.2%}"
             )
+
+            if accuracy >= TARGET_ACCURACY:
+                logger.info(
+                    f"Stopping here at epoch {epoch:03d}: "
+                    f"validation accuracy {accuracy:.2%} reached target {TARGET_ACCURACY:.2%}."
+                )
+                break
 
     torch.cuda.empty_cache()
     return cvae, records, evaluation_elapsed_ns
@@ -655,12 +662,6 @@ def parse_args():
         help="Dimensionality of the latent space (default: %(default)s).",
     )
     parser.add_argument(
-        "--num-epochs",
-        type=int,
-        default=NUM_EPOCHS,
-        help="Number of training epochs (default: %(default)s).",
-    )
-    parser.add_argument(
         "--preload-nchunks",
         type=int,
         default=PRELOAD_NCHUNKS,
@@ -699,7 +700,6 @@ def init_logger(output_dir, timestamp):
 def main():
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    global NUM_EPOCHS
     global LATENT_DIM
     global PRELOAD_NCHUNKS
     global BATCH_SIZE
@@ -708,7 +708,6 @@ def main():
 
     args = parse_args()
     LATENT_DIM = args.latent_dim
-    NUM_EPOCHS = args.num_epochs
     PRELOAD_NCHUNKS = args.preload_nchunks
     BATCH_SIZE = args.batch_size
     BATCH_ANALYSIS = args.batch_analysis
@@ -724,9 +723,9 @@ def main():
     logger.info(f"covid-path: {args.covid_path}")
     logger.info(f"pbmc-path: {args.pbmc_path}")
     logger.info(f"latent-dim: {LATENT_DIM}")
-    logger.info(f"num-epochs: {NUM_EPOCHS}")
     logger.info(f"preload-nchunks: {PRELOAD_NCHUNKS}")
     logger.info(f"batch-size: {BATCH_SIZE}")
+    logger.info(f"target-accuracy: {TARGET_ACCURACY}")
 
     logger.info(f"batch-analysis: {BATCH_ANALYSIS}")
     logger.info(f"enable-plots: {ENABLE_PLOTS}")
