@@ -137,7 +137,7 @@ def log_split_summary(
             split_dataset.obs["orig.ident"].value_counts(),
         )
 
-def split_train_validation(pbmc, validation_fraction=0.2, seed=0):
+def split_dataset(pbmc, fraction=0.2, seed=0):
     pbmc_indices = np.arange(pbmc.n_obs)
 
     split_strata = (
@@ -158,7 +158,7 @@ def split_train_validation(pbmc, validation_fraction=0.2, seed=0):
 
     _, validation_pbmc_indices = train_test_split(
         pbmc_indices,
-        test_size=validation_fraction,
+        test_size=fraction,
         random_state=seed,
         stratify=split_strata,
     )
@@ -638,9 +638,9 @@ def main():
     validation_fraction = 0.1
     test_fraction = 0.1
 
-    training_pbmc_dataset, validation_dataset = split_train_validation(
+    training_pbmc_dataset, validation_dataset = split_dataset(
         pbmc,
-        validation_fraction=validation_fraction,
+        fraction=validation_fraction,
         seed=0,
     )
 
@@ -648,9 +648,9 @@ def main():
         test_fraction / (1.0 - validation_fraction)
     )
 
-    training_pbmc_dataset, test_dataset = split_train_validation(
+    training_pbmc_dataset, test_dataset = split_dataset(
         training_pbmc_dataset,
-        validation_fraction=relative_test_fraction,
+        fraction=relative_test_fraction,
         seed=0,
     )
 
