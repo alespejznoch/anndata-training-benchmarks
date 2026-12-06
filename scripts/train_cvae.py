@@ -46,7 +46,6 @@ class PreparedDatasets:
     validation: ad.AnnData
     test: ad.AnnData
     full: ad.AnnData
-    pbmc: ad.AnnData
 
 class MLP(nn.Module):
     def __init__(self, input_dim, hidden_dims, out_dim):
@@ -306,7 +305,6 @@ def prepare_datasets(
         validation=validation_dataset,
         test=test_dataset,
         full=full_dataset,
-        pbmc=pbmc,
     )
 
 def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
@@ -531,7 +529,7 @@ def train_model(
     return cvae, records
 
 
-def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
+def evaluate_results(cvae, dataset, encoder_study, encoder_celltype):
 
     loader = Loader(
         chunk_size=512,
@@ -543,8 +541,11 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
         to="torch",
     ).add_adata(dataset)
 
+    pbmc_mask = dataset.obs["dataset"] == "pbmc"
+    pbmc_labels = dataset.obs.loc[pbmc_mask, LABELS]
+
     dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], cvae.latent_dim), dtype="float32")
-    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc.obs[LABELS].dtype)
+    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc_labels.dtype)
     cell_type_pred_idx = dataset.obs.columns.get_loc("cell_type_pred")
 
     cvae.eval()
@@ -564,10 +565,10 @@ def evaluate_results(cvae, dataset, pbmc, encoder_study, encoder_celltype):
             dataset.obs.iloc[batch["index"], cell_type_pred_idx] = np.ravel(encoder_celltype.inverse_transform(one_hot))
 
     dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
-    dataset.obs.loc[pbmc.obs_names, "cell_type_joint"] = pbmc.obs[LABELS]
+    dataset.obs.loc[pbmc_mask, "cell_type_joint"] = pbmc_labels
 
-    accuracy = (dataset.obs["cell_type_pred"].loc[pbmc.obs_names] == pbmc.obs[LABELS]).sum().item() / pbmc.n_obs
-    logger.info(f"Whole dataset accuracy: {accuracy:.4f}")
+    accuracy = (dataset.obs.loc[pbmc_mask, "cell_type_pred"] == pbmc_labels).sum().item() / pbmc_mask.sum()
+    logger.info(f"Whole PBMC accuracy: {accuracy:.4f}")
     torch.cuda.empty_cache()
 
 def generate_plots(dataset):
@@ -765,7 +766,6 @@ def main():
     evaluate_results(
         cvae,
         datasets.full,
-        datasets.pbmc,
         encoder_study,
         encoder_celltype,
     )
