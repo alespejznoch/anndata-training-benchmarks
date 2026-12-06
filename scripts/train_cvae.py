@@ -25,13 +25,13 @@ logger = logging.getLogger(__name__)
 # Global constants
 LABELS = "celltype.l1"
 NUM_EPOCHS = 250
-TARGET_ACCURACY = 0.94
 EVALUATION_INTERVAL_CELLS =  1 * 1E6
 
 #Global variables
 LATENT_DIM = 20
 PRELOAD_NCHUNKS = 8192
 BATCH_SIZE = 8192
+TARGET_ACCURACY = 0.94
 BATCH_ANALYSIS = False
 ENABLE_PLOTS = False
 
@@ -662,6 +662,12 @@ def parse_args():
         help="Dimensionality of the latent space (default: %(default)s).",
     )
     parser.add_argument(
+        "--target-accuracy",
+        type=float,
+        default=TARGET_ACCURACY,
+        help="Validation accuracy at which training stops (default: %(default)s).",
+    )
+    parser.add_argument(
         "--preload-nchunks",
         type=int,
         default=PRELOAD_NCHUNKS,
@@ -701,6 +707,7 @@ def main():
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     global LATENT_DIM
+    global TARGET_ACCURACY
     global PRELOAD_NCHUNKS
     global BATCH_SIZE
     global BATCH_ANALYSIS
@@ -708,6 +715,7 @@ def main():
 
     args = parse_args()
     LATENT_DIM = args.latent_dim
+    TARGET_ACCURACY = args.target_accuracy
     PRELOAD_NCHUNKS = args.preload_nchunks
     BATCH_SIZE = args.batch_size
     BATCH_ANALYSIS = args.batch_analysis
