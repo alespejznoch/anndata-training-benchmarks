@@ -307,6 +307,34 @@ def prepare_datasets(
         full=full_dataset,
     )
 
+
+def create_encoders(training_dataset):
+    encoder_study = OneHotEncoder(
+        sparse_output=False,
+        dtype=np.float32,
+    )
+    encoder_study.fit(
+        training_dataset.obs["orig.ident"].to_numpy()[:, None]
+    )
+
+    training_pbmc_mask = (
+        training_dataset.obs["dataset"] == "pbmc"
+    ).to_numpy()
+
+    encoder_celltype = OneHotEncoder(
+        sparse_output=False,
+        dtype=np.float32,
+    )
+    encoder_celltype.fit(
+        training_dataset.obs.loc[
+            training_pbmc_mask,
+            LABELS,
+        ].to_numpy()[:, None]
+    )
+
+    return encoder_study, encoder_celltype
+
+
 def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
     sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
     X = batch["X"].to_dense().int()
@@ -714,20 +742,8 @@ def main():
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
-    encoder_study = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    encoder_study.fit(
-        datasets.training.obs["orig.ident"].to_numpy()[:, None]
-    )
-
-    encoder_celltype = OneHotEncoder(sparse_output=False, dtype=np.float32)
-    training_pbmc_mask = (
-        datasets.training.obs["dataset"] == "pbmc"
-    ).to_numpy()
-    encoder_celltype.fit(
-        datasets.training.obs.loc[
-            training_pbmc_mask,
-            LABELS,
-        ].to_numpy()[:, None]
+    encoder_study, encoder_celltype = create_encoders(
+        datasets.training
     )
 
     logger.info("Model training.")
