@@ -28,6 +28,7 @@ LABELS = "celltype.l1"
 #Global variables
 LATENT_DIM = 20
 NUM_EPOCHS = 250
+EVALUATION_INTERVAL_CELLS =  1 * 1E6
 
 PRELOAD_NCHUNKS = 8192
 BATCH_SIZE = 8192
@@ -524,13 +525,15 @@ def train_model(
 
     records = []
     evaluation_elapsed_ns = 0
+    next_evaluation_cells = EVALUATION_INTERVAL_CELLS
 
     for epoch in range(NUM_EPOCHS):
         online_train_loss = train_epoch(
             svi_sup, svi_unsup, training_loader, encoder_study, encoder_celltype, LABELS, n_classes,
             epoch, records
         )
-        if epoch % 10 == 0 or epoch == NUM_EPOCHS - 1:
+        cells_processed = (epoch + 1) * training_loader.n_obs
+        if epoch==0 or cells_processed >= next_evaluation_cells or epoch == NUM_EPOCHS - 1:
             synchronize_gpu()
             evaluation_start_ns = time.perf_counter_ns()
             evaluated_train_loss = evaluate_epoch(
@@ -543,7 +546,7 @@ def train_model(
                 LABELS,
                 n_classes,
             )
-            validation_accuracy = evaluate_accuracy(
+            accuracy = evaluate_accuracy(
                 cvae,
                 validation_loader,
                 encoder_study,
@@ -551,11 +554,15 @@ def train_model(
             )
             synchronize_gpu()
             evaluation_elapsed_ns += time.perf_counter_ns() - evaluation_start_ns
+            next_evaluation_cells = (
+                cells_processed // EVALUATION_INTERVAL_CELLS + 1
+            ) * EVALUATION_INTERVAL_CELLS
             logger.info(
-                f"[epoch {epoch:03d}] "
-                f"online training loss: {online_train_loss:.4f} | "
-                f"evaluated training loss: {evaluated_train_loss:.4f} | "
-                f"validation accuracy: {validation_accuracy:.4f}"
+                f"[cells: {cells_processed:,}] "
+                f"epoch: {epoch:03d} | "
+                f"online loss: {online_train_loss:.4f} | "
+                f"evaluated loss: {evaluated_train_loss:.4f} | "
+                f"accuracy: {accuracy:.4f}"
             )
 
     torch.cuda.empty_cache()
