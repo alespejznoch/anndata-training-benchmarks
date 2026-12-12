@@ -15,7 +15,9 @@ import pyro.distributions as dist
 import scanpy as sc
 import torch
 from annbatch import Loader
+from annbatch.types import LoaderOutput
 from anndata.acc import A
+from numpy.typing import NDArray
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder
 from torch import nn
@@ -128,10 +130,10 @@ class CVAE(nn.Module):
                 pyro.sample("Class", dist.OneHotCategorical(probs=classes_probs))
 
 def log_split_summary(
-    training_dataset,
-    validation_dataset,
-    test_dataset,
-):
+    training_dataset: ad.AnnData,
+    validation_dataset: ad.AnnData,
+    test_dataset: ad.AnnData,
+) -> None:
     datasets = {
         "Training": training_dataset,
         "Validation": validation_dataset,
@@ -146,7 +148,9 @@ def log_split_summary(
             split_dataset.obs["orig.ident"].value_counts(),
         )
 
-def split_dataset(pbmc, fraction=0.2, seed=0):
+def split_dataset(pbmc: ad.AnnData,
+                  fraction: float = 0.2,
+                  seed: int = 0) -> tuple[ad.AnnData, ad.AnnData]:
     pbmc_indices = np.arange(pbmc.n_obs)
 
     split_strata = (
@@ -206,7 +210,7 @@ def split_dataset(pbmc, fraction=0.2, seed=0):
 
     return training_pbmc, validation_pbmc
 
-def load_data(covid_path, pbmc_path):
+def load_data(covid_path: Path, pbmc_path: Path) -> tuple[ad.AnnData, ad.AnnData]:
     covid = ad.read_h5ad(covid_path)
     pbmc = ad.read_h5ad(pbmc_path)
 
@@ -215,7 +219,8 @@ def load_data(covid_path, pbmc_path):
 
     return covid, pbmc
 
-def build_combined_dataset(covid, pbmc):
+def build_combined_dataset(covid: ad.AnnData,
+                           pbmc: ad.AnnData) -> ad.AnnData:
     dataset = ad.concat(
         {"covid": covid, "pbmc": pbmc},
         join="inner",
@@ -241,12 +246,12 @@ def build_combined_dataset(covid, pbmc):
     return dataset
 
 def prepare_datasets(
-    covid_path,
-    pbmc_path,
-    validation_fraction=0.1,
-    test_fraction=0.1,
-    seed=0,
-):
+    covid_path: Path,
+    pbmc_path: Path,
+    validation_fraction: float = 0.1,
+    test_fraction: float = 0.1,
+    seed: int = 0,
+) -> PreparedDatasets:
     covid, pbmc = load_data(covid_path, pbmc_path)
 
     training_pbmc_dataset, validation_dataset = split_dataset(
@@ -309,7 +314,7 @@ def prepare_datasets(
     )
 
 
-def create_encoders(training_dataset):
+def create_encoders(training_dataset: ad.AnnData) -> tuple[OneHotEncoder, OneHotEncoder]:
     encoder_study = OneHotEncoder(
         sparse_output=False,
         dtype=np.float32,
@@ -336,7 +341,16 @@ def create_encoders(training_dataset):
     return encoder_study, encoder_celltype
 
 
-def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
+def prepare_batch(batch: LoaderOutput[torch.Tensor],
+                  encoder_study: OneHotEncoder,
+                  encoder_celltype: OneHotEncoder,
+                  labels: str,
+                  n_classes: int) -> tuple[
+    torch.Tensor,
+    NDArray[np.bool_],
+    dict[str, torch.Tensor | bool],
+    dict[str, torch.Tensor | bool],
+]:
     sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
     X = batch["X"].to_dense().int()
     cols = ["orig.ident", labels, "size_factors"]
@@ -364,8 +378,16 @@ def prepare_batch(batch, encoder_study, encoder_celltype, labels, n_classes):
 
     return X, sup_idx, sup_data, unsup_data
 
-def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltype, labels, n_classes,
-                epoch_count, records):
+def train_epoch(svi_sup: pyro.infer.svi.SVI,
+                svi_unsup: pyro.infer.svi.SVI,
+                train_loader: Loader,
+                encoder_study: OneHotEncoder,
+                encoder_celltype: OneHotEncoder,
+                labels: str,
+                n_classes: int,
+                epoch_count: int,
+                records: list[dict[str, int | float]]) -> float:
+
     epoch_loss = 0.0
     batch_count = 0
     iterator = iter(train_loader)
@@ -414,15 +436,15 @@ def train_epoch(svi_sup, svi_unsup, train_loader, encoder_study, encoder_celltyp
     return total_epoch_loss_train
 
 def evaluate_epoch(
-    cvae,
-    svi_sup,
-    svi_unsup,
-    evaluation_loader,
-    encoder_study,
-    encoder_celltype,
-    labels,
-    n_classes,
-):
+    cvae: CVAE,
+    svi_sup: pyro.infer.svi.SVI,
+    svi_unsup: pyro.infer.svi.SVI,
+    evaluation_loader: Loader,
+    encoder_study: OneHotEncoder,
+    encoder_celltype: OneHotEncoder,
+    labels: str,
+    n_classes: int,
+) -> float:
 
     was_training = cvae.training
     cvae.eval()
@@ -449,11 +471,11 @@ def evaluate_epoch(
     return epoch_loss / evaluation_loader.n_obs
 
 def evaluate_accuracy(
-    cvae,
-    evaluation_loader,
-    encoder_study,
-    encoder_celltype,
-):
+    cvae: CVAE,
+    evaluation_loader: Loader,
+    encoder_study: OneHotEncoder,
+    encoder_celltype: OneHotEncoder,
+) -> float:
     was_training = cvae.training
     cvae.eval()
 
@@ -477,11 +499,11 @@ def evaluate_accuracy(
     return correct_predictions.item() / evaluation_loader.n_obs
 
 def train_model(
-        training_dataset,
-        validation_dataset,
-        encoder_study,
-        encoder_celltype
-):
+        training_dataset: ad.AnnData,
+        validation_dataset: ad.AnnData,
+        encoder_study: OneHotEncoder,
+        encoder_celltype: OneHotEncoder
+) -> tuple[CVAE, list[dict[str, int | float]], int]:
 
     training_loader = Loader(
         chunk_size=1,
@@ -576,7 +598,10 @@ def train_model(
     return cvae, records, evaluation_elapsed_ns
 
 
-def evaluate_results(cvae, dataset, encoder_study, encoder_celltype):
+def evaluate_results(cvae: CVAE,
+                     dataset: ad.AnnData,
+                     encoder_study: OneHotEncoder,
+                     encoder_celltype: OneHotEncoder) -> None:
 
     loader = Loader(
         chunk_size=512,
@@ -618,14 +643,16 @@ def evaluate_results(cvae, dataset, encoder_study, encoder_celltype):
     logger.info(f"Whole PBMC accuracy: {accuracy:.4f}")
     torch.cuda.empty_cache()
 
-def generate_plots(dataset):
+def generate_plots(dataset: ad.AnnData) -> None:
     sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])
     sc.tl.umap(dataset)
 
     sc.pl.umap(dataset, color=["dataset"])
     sc.pl.umap(dataset, color="cell_type_joint")
 
-def store_performance_data(records, output_dir, timestamp):
+def store_performance_data(records: list[dict[str, int | float]],
+                           output_dir: Path,
+                           timestamp: str) -> None:
 
     if BATCH_ANALYSIS:
         sync = "_batch"
@@ -640,7 +667,7 @@ def store_performance_data(records, output_dir, timestamp):
     )
     logger.info(f"Timings generated into {output_path}.")
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
@@ -693,7 +720,7 @@ def parse_args():
     )
     return parser.parse_args()
 
-def init_logger(output_dir, timestamp):
+def init_logger(output_dir: Path, timestamp: str) -> None:
     logger.setLevel(logging.INFO)
 
     console_handler = logging.StreamHandler(sys.stdout)
