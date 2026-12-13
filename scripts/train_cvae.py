@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pyro
 import pyro.distributions as dist
+import pyro.optim
 import scanpy as sc
 import torch
 from annbatch import Loader
@@ -140,12 +141,12 @@ def log_split_summary(
         "Test": test_dataset,
     }
 
-    for name, split_dataset in datasets.items():
-        logger.info(f"{name} cells: {split_dataset.n_obs}")
+    for name, dataset in datasets.items():
+        logger.info(f"{name} cells: {dataset.n_obs}")
         logger.info(
             "%s condition counts:\n%s",
             name,
-            split_dataset.obs["orig.ident"].value_counts(),
+            dataset.obs["orig.ident"].value_counts(),
         )
 
 def split_dataset(pbmc: ad.AnnData,
@@ -231,7 +232,7 @@ def build_combined_dataset(covid: ad.AnnData,
     dataset.obs.loc[covid.obs_names, "orig.ident"] = covid.obs["set"]
     dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype("category")
 
-    dataset.obs["size_factors"] = np.asarray(dataset.X.sum(1)).ravel()
+    dataset.obs["size_factors"] = np.asarray(dataset.X.sum(axis = 1)).ravel()
 
     dataset.obs[LABELS] = pd.concat(
         [
@@ -352,6 +353,9 @@ def prepare_batch(batch: LoaderOutput[torch.Tensor],
     dict[str, torch.Tensor | bool],
 ]:
     sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
+
+    # annbatch supplies "X" as a typed extra item
+    # noinspection typed-dict
     X = batch["X"].to_dense().int()
     cols = ["orig.ident", labels, "size_factors"]
     obs_dict = batch["obs"][cols].to_dict("series")
@@ -398,7 +402,9 @@ def train_epoch(svi_sup: pyro.infer.svi.SVI,
         try:
             batch = next(iterator)
         except StopIteration:
-            break;
+            break
+        # annbatch supplies "X" as a typed extra item
+        # noinspection typed-dict
         record = {
             "epoch": epoch_count,
             "batch": batch_count,
@@ -483,6 +489,8 @@ def evaluate_accuracy(
 
     with torch.no_grad():
         for batch in evaluation_loader:
+            # annbatch supplies "X" as a typed extra item
+            # noinspection typed-dict
             latents = cvae.encoder(
                 batch["X"].to_dense(),
                 torch.tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
@@ -531,9 +539,14 @@ def train_model(
 
     latent_dim = LATENT_DIM
 
-    cvae = CVAE(training_dataset.shape[1], n_conds=n_conds, n_classes=n_classes, hidden_dims=[1280, 256], latent_dim=latent_dim)
+    cvae = CVAE(training_dataset.shape[1],
+                n_conds=n_conds,
+                n_classes=n_classes,
+                hidden_dims=[1280, 256],
+                latent_dim=latent_dim)
     cvae.cuda()
 
+    # noinspection PyUnresolvedReferences
     optimizer = pyro.optim.Adam({"lr": 1e-3})
     svi_sup = pyro.infer.SVI(cvae.model, cvae.guide, optimizer, loss=pyro.infer.TraceMeanField_ELBO())
 
@@ -624,6 +637,8 @@ def evaluate_results(cvae: CVAE,
 
     with torch.no_grad():
         for batch in loader:
+            # annbatch supplies "X" as a typed extra item
+            # noinspection typed-dict
             latents = cvae.encoder(
                 batch["X"].to_dense(),
                 torch.tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
@@ -633,13 +648,14 @@ def evaluate_results(cvae: CVAE,
             one_hot = torch.zeros(predict.shape[0], predict.shape[1], device=predict.device)
             one_hot = one_hot.scatter_(1, predict.argmax(dim=-1, keepdim=True), 1.0).cpu().numpy()
 
-            dataset.obsm["X_cvae"][batch["index"]] = latents.cpu().numpy()
-            dataset.obs.iloc[batch["index"], cell_type_pred_idx] = np.ravel(encoder_celltype.inverse_transform(one_hot))
+            batch_index = batch["index"]
+            dataset.obsm["X_cvae"][batch_index] = latents.cpu().numpy()
+            dataset.obs.iloc[batch_index, cell_type_pred_idx] = np.ravel(encoder_celltype.inverse_transform(one_hot))
 
     dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
     dataset.obs.loc[pbmc_mask, "cell_type_joint"] = pbmc_labels
 
-    accuracy = (dataset.obs.loc[pbmc_mask, "cell_type_pred"] == pbmc_labels).sum().item() / pbmc_mask.sum()
+    accuracy = (dataset.obs.loc[pbmc_mask, "cell_type_pred"] == pbmc_labels).mean().item()
     logger.info(f"Whole PBMC accuracy: {accuracy:.4f}")
     torch.cuda.empty_cache()
 
