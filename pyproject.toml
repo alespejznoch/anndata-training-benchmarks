@@ -28,6 +28,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "ruff==0.17.6",
+    "ty>=1.4.0",
 ]
 
 [tool.uv]
