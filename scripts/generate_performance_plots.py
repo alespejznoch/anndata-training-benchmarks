@@ -8,7 +8,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
-def generate_performance_plots(timings, epoch, source_timestamp):
+def generate_performance_plots(timings, epoch, source_timestamp, combine_stages=False):
 
     if epoch is None:
         plot_timings = timings
@@ -31,16 +31,21 @@ def generate_performance_plots(timings, epoch, source_timestamp):
         "prepare_s": "Batch preparation",
         "train_s": "SVI training",
     }
-    stages = {
-        column: title
-        for column, title in stages.items()
-        if column in plot_timings.columns
-    }
+    if combine_stages:
+        plot_timings["combined_s"] = plot_timings[list(stages)].sum(axis=1)
+        stages = {"combined_s": "Combined stages"}
+    else:
+        stages = {
+            column: title
+            for column, title in stages.items()
+            if column in plot_timings.columns
+        }
 
     colors = {
         "load_s": "C0",
         "prepare_s": "C1",
-        "train_s": "C2"
+        "train_s": "C2",
+        "combined_s": "C0",
     }
 
     fig, axes = plt.subplots(
@@ -112,6 +117,12 @@ def main():
         help="Epoch to display.",
     )
 
+    parser.add_argument(
+        "--combine-stages",
+        action="store_true",
+        help="Calculate throughput from the sum of all.",
+    )
+
     args = parser.parse_args()
     csv_path = args.csv_path.expanduser()
     epoch = args.epoch
@@ -124,7 +135,7 @@ def main():
     content = pd.read_csv(csv_path)
     print(f"Loaded {len(content)} batch records from {csv_path}.")
 
-    generate_performance_plots(content, epoch, source_timestamp)
+    generate_performance_plots(content, epoch, source_timestamp, args.combine_stages)
 
 if __name__ == "__main__":
     main()
