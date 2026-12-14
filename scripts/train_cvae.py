@@ -234,7 +234,7 @@ def build_combined_dataset(covid: ad.AnnData,
     dataset_obs.loc[covid.obs_names, "orig.ident"] = covid_obs["set"]
     dataset_obs["orig.ident"] = dataset_obs["orig.ident"].astype("category")
 
-    dataset_obs["size_factors"] = np.asarray(dataset.X.sum(axis = 1)).ravel()
+    dataset_obs["size_factors"] = np.asarray(dataset.X.sum(axis = 1)).ravel()  # ty: ignore[missing-union-attribute]
 
     dataset_obs[LABELS] = pd.concat(
         [
@@ -291,13 +291,13 @@ def prepare_datasets(
     validation_dataset = validation_dataset[:, training_genes].copy()
     validation_dataset.obs["dataset"] = "pbmc"
     validation_dataset.obs["size_factors"] = np.asarray(
-        validation_dataset.X.sum(axis=1)
+        validation_dataset.X.sum(axis=1)  # ty: ignore[missing-union-attribute]
     ).ravel()
 
     test_dataset = test_dataset[:, training_genes].copy()
     test_dataset.obs["dataset"] = "pbmc"
     test_dataset.obs["size_factors"] = np.asarray(
-        test_dataset.X.sum(axis=1)
+        test_dataset.X.sum(axis=1)  # ty: ignore[missing-union-attribute]
     ).ravel()
 
     full_dataset = build_combined_dataset(
@@ -306,7 +306,7 @@ def prepare_datasets(
     )
     full_dataset = full_dataset[:, training_genes].copy()
     full_dataset.obs["size_factors"] = np.asarray(
-        full_dataset.X.sum(axis=1)
+        full_dataset.X.sum(axis=1)  # ty: ignore[missing-union-attribute]
     ).ravel()
 
     return PreparedDatasets(
@@ -364,7 +364,7 @@ def prepare_batch(batch: LoaderOutput[torch.Tensor],
 
     # annbatch supplies "X" as a typed extra item
     # noinspection typed-dict
-    X = batch["X"].to_dense().int()
+    X = batch["X"].to_dense().int()  # ty: ignore[invalid-typed-dict-key]
 
     cols = ["orig.ident", labels, "size_factors"]
     obs_dict = obs[cols].to_dict("series")
@@ -417,7 +417,7 @@ def train_epoch(svi_sup: pyro.infer.svi.SVI,
         record = {
             "epoch": epoch_count,
             "batch": batch_count,
-            "cells": batch["X"].shape[0],
+            "cells": batch["X"].shape[0],  # ty: ignore[invalid-typed-dict-key]
         }
         if BATCH_ANALYSIS:
             synchronize_gpu()
@@ -502,7 +502,7 @@ def evaluate_accuracy(
             # annbatch supplies "X" as a typed extra item
             # noinspection typed-dict
             latents = cvae.encoder(
-                batch["X"].to_dense(),
+                batch["X"].to_dense(),  # ty: ignore[invalid-typed-dict-key]
                 torch.tensor(encoder_study.transform(batch_obs["orig.ident"].to_numpy()[:, None])).cuda(),
             )[:, : cvae.latent_dim].detach()
 
@@ -656,7 +656,7 @@ def evaluate_results(cvae: CVAE,
             # annbatch supplies "X" as a typed extra item
             # noinspection typed-dict
             latents = cvae.encoder(
-                batch["X"].to_dense(),
+                batch["X"].to_dense(),  # ty: ignore[invalid-typed-dict-key]
                 torch.tensor(encoder_study.transform(batch_obs["orig.ident"].to_numpy()[:, None])).cuda(),
             )[:, : cvae.latent_dim].detach()
 
