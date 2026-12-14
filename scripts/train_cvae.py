@@ -35,7 +35,7 @@ LATENT_DIM = 20
 PRELOAD_NCHUNKS = 8192
 BATCH_SIZE = 8192
 TARGET_ACCURACY = 0.94
-BATCH_ANALYSIS = False
+ENABLE_PROFILING = False
 ENABLE_PLOTS = False
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -406,24 +406,25 @@ def train_epoch(svi_sup: pyro.infer.svi.SVI,
     iterator = iter(train_loader)
 
     while True:
-        synchronize_gpu()
-        start_ns = time.perf_counter_ns()
+        if ENABLE_PROFILING:
+            synchronize_gpu()
+            start_ns = time.perf_counter_ns()
         try:
             batch = next(iterator)
         except StopIteration:
             break
         # annbatch supplies "X" as a typed extra item
         # noinspection typed-dict
-        record = {
-            "epoch": epoch_count,
-            "batch": batch_count,
-            "cells": batch["X"].shape[0],  # ty: ignore[invalid-typed-dict-key]
-        }
-        if BATCH_ANALYSIS:
+        if ENABLE_PROFILING:
+            record = {
+                "epoch": epoch_count,
+                "batch": batch_count,
+                "cells": batch["X"].shape[0],  # ty: ignore[invalid-typed-dict-key]
+            }
             synchronize_gpu()
             record["load_s"] = (time.perf_counter_ns() - start_ns) / 1e9
+            start_ns = time.perf_counter_ns()
 
-        start_ns = time.perf_counter_ns()
         X, sup_mask, sup_data, unsup_data = prepare_batch(
             batch,
             encoder_study,
@@ -432,17 +433,17 @@ def train_epoch(svi_sup: pyro.infer.svi.SVI,
             n_classes,
         )
 
-        if BATCH_ANALYSIS:
+        if ENABLE_PROFILING:
             synchronize_gpu()
             record["prepare_s"] = (time.perf_counter_ns() - start_ns) / 1e9
+            start_ns = time.perf_counter_ns()
 
-        start_ns = time.perf_counter_ns()
         epoch_loss += svi_sup.step(X[sup_mask], *sup_data.values())
         epoch_loss += svi_unsup.step(X[~sup_mask], *unsup_data.values())
-        synchronize_gpu()
-        record["train_s"] = (time.perf_counter_ns() - start_ns) / 1e9
-
-        records.append(record)
+        if ENABLE_PROFILING:
+            synchronize_gpu()
+            record["train_s"] = (time.perf_counter_ns() - start_ns) / 1e9
+            records.append(record)
         batch_count += 1
 
     normalizer_train = train_loader.n_obs
@@ -690,12 +691,7 @@ def store_performance_data(records: list[dict[str, int | float]],
                            output_dir: Path,
                            timestamp: str) -> None:
 
-    if BATCH_ANALYSIS:
-        sync = "_batch"
-    else:
-        sync = ""
-
-    output_path = output_dir / f"{timestamp}_timings{sync}.csv"
+    output_path = output_dir / f"{timestamp}_timings.csv"
     content = pd.DataFrame(records)
     content.to_csv(
         output_path,
@@ -743,10 +739,10 @@ def parse_args() -> argparse.Namespace:
         help="Number of cells per batch (default: %(default)s).",
     )
     parser.add_argument(
-        "--batch-analysis",
+        "--enable-profiling",
         action=argparse.BooleanOptionalAction,
-        default=BATCH_ANALYSIS,
-        help="Record loading and preparation timings for each batch.",
+        default=ENABLE_PROFILING,
+        help="Record loading, preparation, and training timings for each batch.",
     )
     parser.add_argument(
         "--enable-plots",
@@ -773,7 +769,7 @@ def main():
     global TARGET_ACCURACY
     global PRELOAD_NCHUNKS
     global BATCH_SIZE
-    global BATCH_ANALYSIS
+    global ENABLE_PROFILING
     global ENABLE_PLOTS
 
     args = parse_args()
@@ -781,7 +777,7 @@ def main():
     TARGET_ACCURACY = args.target_accuracy
     PRELOAD_NCHUNKS = args.preload_nchunks
     BATCH_SIZE = args.batch_size
-    BATCH_ANALYSIS = args.batch_analysis
+    ENABLE_PROFILING = args.enable_profiling
     ENABLE_PLOTS = args.enable_plots
 
     output_dir = PROJECT_ROOT / Path("results")
@@ -798,7 +794,7 @@ def main():
     logger.info(f"batch-size: {BATCH_SIZE}")
     logger.info(f"target-accuracy: {TARGET_ACCURACY}")
 
-    logger.info(f"batch-analysis: {BATCH_ANALYSIS}")
+    logger.info(f"enable-profiling: {ENABLE_PROFILING}")
     logger.info(f"enable-plots: {ENABLE_PLOTS}")
 
     pyro.set_rng_seed(0)
@@ -841,7 +837,8 @@ def main():
     ) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
-    store_performance_data(records, output_dir, timestamp)
+    if ENABLE_PROFILING:
+        store_performance_data(records, output_dir, timestamp)
 
     test_loader = Loader(
         chunk_size=1,
