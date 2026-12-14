@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import anndata as ad
 import cupy as cp
@@ -12,7 +13,6 @@ import numpy as np
 import pandas as pd
 import pyro
 import pyro.distributions as dist
-import pyro.optim
 import scanpy as sc
 import torch
 from annbatch import Loader
@@ -228,19 +228,21 @@ def build_combined_dataset(covid: ad.AnnData,
         label="dataset",
     )
 
-    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype(str)
-    dataset.obs.loc[covid.obs_names, "orig.ident"] = covid.obs["set"]
-    dataset.obs["orig.ident"] = dataset.obs["orig.ident"].astype("category")
+    dataset_obs = cast(pd.DataFrame, dataset.obs)
+    covid_obs = cast(pd.DataFrame, covid.obs)
+    dataset_obs["orig.ident"] = dataset_obs["orig.ident"].astype(str)
+    dataset_obs.loc[covid.obs_names, "orig.ident"] = covid_obs["set"]
+    dataset_obs["orig.ident"] = dataset_obs["orig.ident"].astype("category")
 
-    dataset.obs["size_factors"] = np.asarray(dataset.X.sum(axis = 1)).ravel()
+    dataset_obs["size_factors"] = np.asarray(dataset.X.sum(axis = 1)).ravel()
 
-    dataset.obs[LABELS] = pd.concat(
+    dataset_obs[LABELS] = pd.concat(
         [
             pd.Series(
                 index=covid.obs_names,
                 data=["not-annotated"] * covid.n_obs,
             ),
-            pbmc.obs[LABELS].astype("str"),
+            cast(pd.DataFrame, pbmc.obs)[LABELS].astype("str"),
         ]
     ).astype("category")
 
@@ -332,8 +334,10 @@ def create_encoders(training_dataset: ad.AnnData) -> tuple[OneHotEncoder, OneHot
         sparse_output=False,
         dtype=np.float32,
     )
+
+    obs = cast(pd.DataFrame, training_dataset.obs)
     encoder_celltype.fit(
-        training_dataset.obs.loc[
+        obs.loc[
             training_pbmc_mask,
             LABELS,
         ].to_numpy()[:, None]
@@ -348,17 +352,22 @@ def prepare_batch(batch: LoaderOutput[torch.Tensor],
                   labels: str,
                   n_classes: int) -> tuple[
     torch.Tensor,
-    NDArray[np.bool_],
+    torch.Tensor,
     dict[str, torch.Tensor | bool],
     dict[str, torch.Tensor | bool],
 ]:
-    sup_idx = (batch["obs"]["dataset"] == "pbmc").to_numpy(copy=True)
+
+    obs = batch["obs"]
+    assert obs is not None
+    sup_idx = (obs["dataset"] == "pbmc").to_numpy(copy=True)
+    sup_mask = torch.from_numpy(sup_idx).cuda()
 
     # annbatch supplies "X" as a typed extra item
     # noinspection typed-dict
     X = batch["X"].to_dense().int()
+
     cols = ["orig.ident", labels, "size_factors"]
-    obs_dict = batch["obs"][cols].to_dict("series")
+    obs_dict = obs[cols].to_dict("series")
     obs_dict["size_factors"] = torch.tensor(obs_dict["size_factors"].to_numpy()).cuda()
     obs_dict["orig.ident"] = torch.tensor(
         encoder_study.transform(obs_dict["orig.ident"].to_numpy()[:, None])
@@ -366,21 +375,21 @@ def prepare_batch(batch: LoaderOutput[torch.Tensor],
 
     # supervised step for the labeled cells
     sup_data = {
-        "orig.ident": obs_dict["orig.ident"][sup_idx],
+        "orig.ident": obs_dict["orig.ident"][sup_mask],
         labels: torch.tensor(encoder_celltype.transform(obs_dict[labels].loc[sup_idx].to_numpy()[:, None])).cuda(),
-        "size_factors": obs_dict["size_factors"][sup_idx],
+        "size_factors": obs_dict["size_factors"][sup_mask],
         "supervised": True,
     }
 
     # unsupervised step for unlabelled cells
     unsup_data = {
-        "orig.ident": obs_dict["orig.ident"][~sup_idx],
-        labels: torch.empty(((~sup_idx).sum(), n_classes)).cuda(),
-        "size_factors": obs_dict["size_factors"][~sup_idx],
+        "orig.ident": obs_dict["orig.ident"][~sup_mask],
+        labels: torch.empty((int((~sup_idx).sum()), n_classes)).cuda(),
+        "size_factors": obs_dict["size_factors"][~sup_mask],
         "supervised": False,
     }
 
-    return X, sup_idx, sup_data, unsup_data
+    return X, sup_mask, sup_data, unsup_data
 
 def train_epoch(svi_sup: pyro.infer.svi.SVI,
                 svi_unsup: pyro.infer.svi.SVI,
@@ -415,7 +424,7 @@ def train_epoch(svi_sup: pyro.infer.svi.SVI,
             record["load_s"] = (time.perf_counter_ns() - start_ns) / 1e9
 
         start_ns = time.perf_counter_ns()
-        X, sup_idx, sup_data, unsup_data = prepare_batch(
+        X, sup_mask, sup_data, unsup_data = prepare_batch(
             batch,
             encoder_study,
             encoder_celltype,
@@ -428,8 +437,8 @@ def train_epoch(svi_sup: pyro.infer.svi.SVI,
             record["prepare_s"] = (time.perf_counter_ns() - start_ns) / 1e9
 
         start_ns = time.perf_counter_ns()
-        epoch_loss += svi_sup.step(X[sup_idx], *sup_data.values())
-        epoch_loss += svi_unsup.step(X[~sup_idx], *unsup_data.values())
+        epoch_loss += svi_sup.step(X[sup_mask], *sup_data.values())
+        epoch_loss += svi_unsup.step(X[~sup_mask], *unsup_data.values())
         synchronize_gpu()
         record["train_s"] = (time.perf_counter_ns() - start_ns) / 1e9
 
@@ -461,7 +470,7 @@ def evaluate_epoch(
 
         with torch.no_grad():
             for batch in evaluation_loader:
-                X, sup_idx, sup_data, unsup_data = prepare_batch(
+                X, sup_mask, sup_data, unsup_data = prepare_batch(
                     batch,
                     encoder_study,
                     encoder_celltype,
@@ -469,8 +478,8 @@ def evaluate_epoch(
                     n_classes,
                 )
 
-                epoch_loss += svi_sup.evaluate_loss(X[sup_idx], *sup_data.values())
-                epoch_loss += svi_unsup.evaluate_loss(X[~sup_idx], *unsup_data.values())
+                epoch_loss += svi_sup.evaluate_loss(X[sup_mask], *sup_data.values())
+                epoch_loss += svi_unsup.evaluate_loss(X[~sup_mask], *unsup_data.values())
 
     cvae.train(was_training)
 
@@ -489,16 +498,17 @@ def evaluate_accuracy(
 
     with torch.no_grad():
         for batch in evaluation_loader:
+            batch_obs = cast(pd.DataFrame, batch["obs"])
             # annbatch supplies "X" as a typed extra item
             # noinspection typed-dict
             latents = cvae.encoder(
                 batch["X"].to_dense(),
-                torch.tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
+                torch.tensor(encoder_study.transform(batch_obs["orig.ident"].to_numpy()[:, None])).cuda(),
             )[:, : cvae.latent_dim].detach()
 
             predict = cvae.classifier(latents).detach()
 
-            true_classes = torch.tensor(encoder_celltype.transform(batch["obs"][LABELS].to_numpy()[:, None])).cuda()
+            true_classes = torch.tensor(encoder_celltype.transform(batch_obs[LABELS].to_numpy()[:, None])).cuda()
 
             correct_predictions += (predict.argmax(dim=-1) == true_classes.argmax(dim=-1)).sum()
 
@@ -534,8 +544,11 @@ def train_model(
     pyro.clear_param_store()
     torch.set_float32_matmul_precision("high")
 
-    n_conds = len(training_dataset.obs["orig.ident"].values.categories)
-    n_classes = len(training_dataset.obs[LABELS].values.categories) - 1
+    obs_orig_ident = training_dataset.obs["orig.ident"].astype("category")
+    obs_labels = training_dataset.obs[LABELS].astype("category")
+
+    n_conds = len(obs_orig_ident.cat.categories)
+    n_classes = len(obs_labels.cat.categories) - 1
 
     latent_dim = LATENT_DIM
 
@@ -547,7 +560,7 @@ def train_model(
     cvae.cuda()
 
     # noinspection PyUnresolvedReferences
-    optimizer = pyro.optim.Adam({"lr": 1e-3})
+    optimizer = pyro.optim.Adam({"lr": 1e-3})  # ty: ignore[possibly-missing-submodule]
     svi_sup = pyro.infer.SVI(cvae.model, cvae.guide, optimizer, loss=pyro.infer.TraceMeanField_ELBO())
 
     # very slow for sequential
@@ -626,41 +639,48 @@ def evaluate_results(cvae: CVAE,
         to="torch",
     ).add_adata(dataset)
 
-    pbmc_mask = dataset.obs["dataset"] == "pbmc"
-    pbmc_labels = dataset.obs.loc[pbmc_mask, LABELS]
+    obs = cast(pd.DataFrame, dataset.obs)
+    pbmc_mask = obs["dataset"] == "pbmc"
+    pbmc_labels = obs.loc[pbmc_mask, LABELS]
 
-    dataset.obsm["X_cvae"] = np.empty((dataset.shape[0], cvae.latent_dim), dtype="float32")
-    dataset.obs["cell_type_pred"] = pd.Series(dtype=pbmc_labels.dtype)
-    cell_type_pred_idx = dataset.obs.columns.get_loc("cell_type_pred")
+    obsm_x_cvae = np.empty((dataset.shape[0], cvae.latent_dim), dtype="float32")
+    dataset.obsm["X_cvae"] = obsm_x_cvae
+    obs["cell_type_pred"] = pd.Series(dtype=pbmc_labels.dtype)
+    cell_type_pred_idx = cast(int, obs.columns.get_loc("cell_type_pred"))
 
     cvae.eval()
 
     with torch.no_grad():
         for batch in loader:
+            batch_obs = cast(pd.DataFrame, batch["obs"])
             # annbatch supplies "X" as a typed extra item
             # noinspection typed-dict
             latents = cvae.encoder(
                 batch["X"].to_dense(),
-                torch.tensor(encoder_study.transform(batch["obs"]["orig.ident"].to_numpy()[:, None])).cuda(),
+                torch.tensor(encoder_study.transform(batch_obs["orig.ident"].to_numpy()[:, None])).cuda(),
             )[:, : cvae.latent_dim].detach()
 
             predict = cvae.classifier(latents).detach()
             one_hot = torch.zeros(predict.shape[0], predict.shape[1], device=predict.device)
             one_hot = one_hot.scatter_(1, predict.argmax(dim=-1, keepdim=True), 1.0).cpu().numpy()
 
-            batch_index = batch["index"]
-            dataset.obsm["X_cvae"][batch_index] = latents.cpu().numpy()
-            dataset.obs.iloc[batch_index, cell_type_pred_idx] = np.ravel(encoder_celltype.inverse_transform(one_hot))
+            batch_index = cast(NDArray[np.intp], batch["index"])
+            obsm_x_cvae[batch_index] = latents.cpu().numpy()
+            predicted_labels = np.asarray(
+                encoder_celltype.inverse_transform(one_hot),
+                dtype=object,
+            ).ravel()
+            obs.iloc[batch_index, cell_type_pred_idx] = predicted_labels
 
-    dataset.obs["cell_type_joint"] = dataset.obs["cell_type_pred"]
-    dataset.obs.loc[pbmc_mask, "cell_type_joint"] = pbmc_labels
+    obs["cell_type_joint"] = obs["cell_type_pred"]
+    obs.loc[pbmc_mask, "cell_type_joint"] = pbmc_labels
 
-    accuracy = (dataset.obs.loc[pbmc_mask, "cell_type_pred"] == pbmc_labels).mean().item()
+    accuracy = (obs.loc[pbmc_mask, "cell_type_pred"] == pbmc_labels).mean()
     logger.info(f"Whole PBMC accuracy: {accuracy:.4f}")
     torch.cuda.empty_cache()
 
 def generate_plots(dataset: ad.AnnData) -> None:
-    sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])
+    sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])  # ty: ignore[invalid-argument-type]
     sc.tl.umap(dataset)
 
     sc.pl.umap(dataset, color=["dataset"])
