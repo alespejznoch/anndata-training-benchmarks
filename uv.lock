@@ -196,6 +196,7 @@ dependencies = [
     { name = "scipy" },
     { name = "scipy-stubs" },
     { name = "torch" },
+    { name = "zarr" },
 ]
 
 [package.dev-dependencies]
@@ -220,6 +221,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "scipy-stubs", specifier = "~=1.18.1" },
     { name = "torch", specifier = "==2.15.0" },
+    { name = "zarr", specifier = ">=3.4.1" },
 ]
 
 [package.metadata.requires-dev]

@@ -19,6 +19,7 @@ dependencies = [
     "scipy>=1.18.1",
     "scipy-stubs~=1.18.1",
     "torch==2.15.0",
+    "zarr>=3.4.1",
 ]
 
 [build-system]
