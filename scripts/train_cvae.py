@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 # Global constants
 LABELS = "celltype.l1"
 NUM_EPOCHS = 250
+ENABLE_ELBO_EVALUATION = False
 
 #Global variables
 LATENT_DIM = 20
@@ -582,18 +583,21 @@ def train_model(
             epoch, records
         )
         cells_processed = (epoch + 1) * training_loader.n_obs
+
         synchronize_gpu()
         evaluation_start_ns = time.perf_counter_ns()
-        evaluated_train_loss = evaluate_epoch(
-            cvae,
-            svi_sup,
-            svi_unsup,
-            training_loader,
-            encoder_study,
-            encoder_celltype,
-            LABELS,
-            n_classes,
-        )
+        evaluated_train_loss = None
+        if ENABLE_ELBO_EVALUATION:
+            evaluated_train_loss = evaluate_epoch(
+                cvae,
+                svi_sup,
+                svi_unsup,
+                training_loader,
+                encoder_study,
+                encoder_celltype,
+                LABELS,
+                n_classes,
+            )
         accuracy = evaluate_accuracy(
             cvae,
             validation_loader,
@@ -602,13 +606,22 @@ def train_model(
         )
         synchronize_gpu()
         evaluation_elapsed_ns += time.perf_counter_ns() - evaluation_start_ns
-        logger.info(
-            f"[cells: {cells_processed:,}] "
-            f"epoch: {epoch:03d} | "
-            f"online loss: {online_train_loss:.4f} | "
-            f"evaluated loss: {evaluated_train_loss:.4f} | "
-            f"accuracy: {accuracy:.2%}"
-        )
+
+        if evaluated_train_loss is None:
+            logger.info(
+                f"[cells: {cells_processed:,}] "
+                f"epoch: {epoch:03d} | "
+                f"online loss: {online_train_loss:.4f} | "
+                f"accuracy: {accuracy:.2%}"
+            )
+        else:
+            logger.info(
+                f"[cells: {cells_processed:,}] "
+                f"epoch: {epoch:03d} | "
+                f"online loss: {online_train_loss:.4f} | "
+                f"evaluated loss: {evaluated_train_loss:.4f} | "
+                f"accuracy: {accuracy:.2%}"
+            )
 
         if accuracy >= TARGET_ACCURACY:
             logger.info(
@@ -801,6 +814,7 @@ def main():
 
     logger.info(f"enable-profiling: {ENABLE_PROFILING}")
     logger.info(f"enable-plots: {ENABLE_PLOTS}")
+    logger.info(f"enable-elbo-evaluation: {ENABLE_ELBO_EVALUATION}")
 
     pyro.set_rng_seed(SEED)
 
