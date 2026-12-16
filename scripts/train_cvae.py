@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 # Global constants
 LABELS = "celltype.l1"
 NUM_EPOCHS = 250
+CONFIRMED_EPOCHS = 3
 ENABLE_ELBO_EVALUATION = False
 
 #Global variables
@@ -576,6 +577,7 @@ def train_model(
 
     records = []
     evaluation_elapsed_ns = 0
+    consecutive_epochs = 0
 
     for epoch in range(NUM_EPOCHS):
         online_train_loss = train_epoch(
@@ -624,6 +626,11 @@ def train_model(
             )
 
         if accuracy >= TARGET_ACCURACY:
+            consecutive_epochs += 1
+        else:
+            consecutive_epochs = 0
+
+        if consecutive_epochs >= CONFIRMED_EPOCHS:
             logger.info(
                 f"Stopping here at epoch {epoch:03d}: "
                 f"validation accuracy {accuracy:.2%} reached target {TARGET_ACCURACY:.2%}."
