@@ -32,6 +32,7 @@ EVALUATION_INTERVAL_CELLS =  1 * 1E6
 
 #Global variables
 LATENT_DIM = 20
+SEED = 0
 PRELOAD_NCHUNKS = 8192
 BATCH_SIZE = 8192
 TARGET_ACCURACY = 0.94
@@ -529,6 +530,7 @@ def train_model(
         preload_nchunks=PRELOAD_NCHUNKS,
         batch_size=BATCH_SIZE,
         shuffle=True,
+        rng=np.random.default_rng(SEED),
         preload_to_gpu=True,
         to="torch"
     ).add_adata(training_dataset)
@@ -739,6 +741,12 @@ def parse_args() -> argparse.Namespace:
         help="Number of cells per batch (default: %(default)s).",
     )
     parser.add_argument(
+        "--seed",
+        type=int,
+        default=SEED,
+        help="Seed for model training (default: %(default)s).",
+    )
+    parser.add_argument(
         "--enable-profiling",
         action=argparse.BooleanOptionalAction,
         default=ENABLE_PROFILING,
@@ -769,6 +777,7 @@ def main():
     global TARGET_ACCURACY
     global PRELOAD_NCHUNKS
     global BATCH_SIZE
+    global SEED
     global ENABLE_PROFILING
     global ENABLE_PLOTS
 
@@ -779,6 +788,7 @@ def main():
     BATCH_SIZE = args.batch_size
     ENABLE_PROFILING = args.enable_profiling
     ENABLE_PLOTS = args.enable_plots
+    SEED = args.seed
 
     output_dir = PROJECT_ROOT / Path("results")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -793,11 +803,12 @@ def main():
     logger.info(f"preload-nchunks: {PRELOAD_NCHUNKS}")
     logger.info(f"batch-size: {BATCH_SIZE}")
     logger.info(f"target-accuracy: {TARGET_ACCURACY}")
+    logger.info(f"seed: {SEED}")
 
     logger.info(f"enable-profiling: {ENABLE_PROFILING}")
     logger.info(f"enable-plots: {ENABLE_PLOTS}")
 
-    pyro.set_rng_seed(0)
+    pyro.set_rng_seed(SEED)
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is not available. Exiting.")
@@ -812,11 +823,11 @@ def main():
         seed=0,
     )
 
-    log_split_summary(
-        datasets.training,
-        datasets.validation,
-        datasets.test,
-    )
+    # log_split_summary(
+    #     datasets.training,
+    #     datasets.validation,
+    #     datasets.test,
+    # )
     elapsed_s = (time.perf_counter_ns() - start_ns) / 1_000_000_000
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
