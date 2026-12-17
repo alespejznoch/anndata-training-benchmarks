@@ -11,7 +11,8 @@ usage: train_cvae.py [-h] --covid-path COVID_PATH --pbmc-path PBMC_PATH
                      [--latent-dim LATENT_DIM]
                      [--target-accuracy TARGET_ACCURACY]
                      [--preload-nchunks PRELOAD_NCHUNKS]
-                     [--batch-size BATCH_SIZE] [--enable-profiling | --no-enable-profiling]
+                     [--batch-size BATCH_SIZE] [--seed SEED]
+                     [--enable-profiling | --no-enable-profiling]
                      [--enable-plots | --no-enable-plots]
 
 options:
@@ -28,6 +29,7 @@ options:
                         Number of chunks to preload (default: 8192).
   --batch-size BATCH_SIZE
                         Number of cells per batch (default: 8192).
+  --seed SEED           Seed for model training (default: 0).
   --enable-profiling, --no-enable-profiling
                         Record loading, preparation, and training timings for each batch.
   --enable-plots, --no-enable-plots
