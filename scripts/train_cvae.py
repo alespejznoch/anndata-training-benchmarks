@@ -2,6 +2,7 @@ import argparse
 import logging
 import sys
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ logger = logging.getLogger(__name__)
 # Global constants
 LABELS = "celltype.l1"
 NUM_EPOCHS = 250
-CONFIRMED_EPOCHS = 3
+STOPPING_WINDOW_SIZE = 3
 ENABLE_ELBO_EVALUATION = False
 
 #Global variables
@@ -577,7 +578,7 @@ def train_model(
 
     records = []
     evaluation_elapsed_ns = 0
-    consecutive_epochs = 0
+    accuracy_queue = deque(maxlen=STOPPING_WINDOW_SIZE)
 
     for epoch in range(NUM_EPOCHS):
         online_train_loss = train_epoch(
@@ -614,7 +615,7 @@ def train_model(
                 f"[cells: {cells_processed:,}] "
                 f"epoch: {epoch:03d} | "
                 f"online loss: {online_train_loss:.4f} | "
-                f"accuracy: {accuracy:.2%}"
+                f"accuracy: {accuracy:.2%} ({accuracy})"
             )
         else:
             logger.info(
@@ -622,20 +623,21 @@ def train_model(
                 f"epoch: {epoch:03d} | "
                 f"online loss: {online_train_loss:.4f} | "
                 f"evaluated loss: {evaluated_train_loss:.4f} | "
-                f"accuracy: {accuracy:.2%}"
-            )
+                f"accuracy: {accuracy:.2%} ({accuracy})"
+        )
 
-        if accuracy >= TARGET_ACCURACY:
-            consecutive_epochs += 1
-        else:
-            consecutive_epochs = 0
+        accuracy_queue.append(accuracy)
 
-        if consecutive_epochs >= CONFIRMED_EPOCHS:
-            logger.info(
-                f"Stopping here at epoch {epoch:03d}: "
-                f"validation accuracy {accuracy:.2%} reached target {TARGET_ACCURACY:.2%}."
-            )
-            break
+        if len(accuracy_queue) >= STOPPING_WINDOW_SIZE:
+            average_accuracy = sum(accuracy_queue) / len(accuracy_queue)
+
+            if average_accuracy >= TARGET_ACCURACY:
+                logger.info(
+                    f"Stopping here at epoch {epoch:03d}: "
+                    f"average validation accuracy {average_accuracy:.2%} "
+                    f"reached target {TARGET_ACCURACY:.2%}."
+                )
+                break
 
     torch.cuda.empty_cache()
     return cvae, records, evaluation_elapsed_ns
