@@ -1,6 +1,56 @@
 # AnnData training benchmarks
 
-## train_cvae.py usage:
+###
+
+## Model training
+
+## Experiment
+
+The goal of the experiment was to find configurations with the shortest training time. I ran 11 configurations with 9 different seeds, for a total of 99 runs. Each run stopped when the mean validation accuracy over the last three epochs reached 94%, or after 250 epochs, whichever came first. 
+
+### Hardware used
+NVIDIA RTX 3090 24 GB, AMD Ryzen 5950X 16 core, 32 GB RAM
+
+## Experiment results
+Two of the 99 runs did not reach the target accuracy within the 250 epoch limit: one run with 8 latent dimensions and one with a batch size of 40960.
+
+| Experiment              | Latent Space | Batch | Epochs: median (min–max) | Median training time | Mean training time | Mean time per epoch |
+|-------------------------|-------------:|------:|-------------------------:|---------------------:|-------------------:|----------------:|
+| `baseline`              |           20 |  8192 |              44 (25–106) |              135.7 s |            168.7 s |           3.090 s |
+| `latent_8`              |            8 |  8192 |              59 (32–250) |              181.8 s |            297.9 s |           3.086 s |
+| `latent_12`             |           12 |  8192 |               52 (40–82) |              160.1 s |            165.2 s |           3.086 s |
+| `latent_32`             |           32 |  8192 |               47 (33–91) |              145.1 s |            166.5 s |           3.092 s |
+| `latent_64`             |           64 |  8192 |               47 (28–68) |              145.6 s |            150.9 s |           3.096 s |
+| `batch_2048`            |           20 |  2048 |               28 (14–75) |              119.6 s |            154.4 s |           4.271 s |
+| `batch_4096`            |           20 |  4096 |               28 (15–40) |           **96.8 s** |         **98.9 s** |           3.465 s |
+| `batch_6144`            |           20 |  6144 |               43 (20–96) |              139.4 s |            148.1 s |           3.247 s |
+| `batch_16384`           |           20 | 16384 |              79 (44–135) |              227.7 s |            230.8 s |           2.881 s |
+| `batch_40960`           |           20 | 40960 |             206 (90–250) |              564.3 s |            466.7 s |       **2.750 s** |
+| `batch_8192_preload_2x` |           20 |  8192 |              52 (26–103) |              159.2 s |            159.2 s |           3.063 s |
+
+### Findings
+
+1. **Increasing batch size improved raw throughput, but with diminishing returns.**
+
+   Increasing the batch size from 2048 to 4096 improved the throughput by 23%, whereas increasing it from 4096 to 8192 improved throughput by only 12%.
+
+2. **Intermediate batch sizes had the lowest training times**
+
+   A batch size of 4096 produced the lowest mean and median training time. Although larger batches than 4096 further improved throughput, their training times were generally higher than that of batch 4096. A likely contributor is that increasingly large batches perform fewer optimization updates per epoch.
+
+3. **The number of latent dimensions had little effect on throughput, but could affect training.**
+
+   Across the tested latent dimension spaces, mean time per epoch was constant.
+   Configurations with 12–64 latent dimensions showed no consistent relationship between dimensionality and total training time. The configuration with 64 latent dimensions had the lowest mean training time, but a slightly higher median than the baseline. Training was less consistent with 8 latent dimensions: one run reached 197 epochs and another failed to reach the stopping condition within 250 epochs.
+
+4. **Doubling preload had little effect.**
+
+   The entire dataset was loaded into RAM before training, so there was no expectation that preload would affect the training time. But results could be different with lazy loading and on different hardware or in cloud environments.
+
+**Conclusion: Among the tested configurations, a batch size of 4096 produced the lowest mean and median training time. Configurations with 12–64 latent dimensions had nearly identical mean times per epoch, and increasing latent dimension space did not consistently reduce training time.**
+
+
+## train_cvae.py usage
 
 ```bash
 uv run python scripts/train_cvae.py --help
