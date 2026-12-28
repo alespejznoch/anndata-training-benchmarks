@@ -1,10 +1,22 @@
 # AnnData training benchmarks
 
-###
+This project applies machine learning to single-cell RNA-seq analysis and benchmarks its training performance. It uses annotated PBMC cells and unannotated COVID cells to train a semi-supervised conditional variational autoencoder (CVAE) that learns a latent representation and predicts cell types. The benchmarks compare how batch size, latent-space dimensionality, and preloading affect the time required to reach a target validation accuracy.
 
-## Model training
+The project extends the official AnnData tutorial [Interfacing PyTorch models with collections of AnnData objects via annbatch](https://anndata.readthedocs.io/en/stable/tutorials/notebooks/annbatch.html), which supplies the CVAE architecture and original semi-supervised example.
 
-## Experiment
+The additions focus on improving evaluation, training controls, reproducibility, configuration, and performance profiling.
+
+**Extensions:**
+
+- **Dataset separation:** Split the PBMC dataset into training, validation and final test sets.
+- **Improved evaluation:** Replaced ELBO based stopping condition with stopping based on the mean validation accuracy over the last three epochs.
+- **Reproducibility:** Deterministic PBMC splitting. Deterministic periodic validations during training.
+- **Configuration:** Command line options for data paths, target accuracy, latent dimensions, batch size, preloading and training seed.
+- **Logging:** Run settings and progress saved in timestamped logs.
+- **Performance profiling:** CUDA synchronized measurements of loading, preparation, and training for each batch.
+- **Analysis tools:** Per batch and rolling median throughput plots from profiling data.
+
+## The Experiment
 
 The goal of the experiment was to find configurations with the shortest training time. I ran 11 configurations with 9 different seeds, for a total of 99 runs. Each run stopped when the mean validation accuracy over the last three epochs reached 94%, or after 250 epochs, whichever came first. 
 
