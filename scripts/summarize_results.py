@@ -66,8 +66,9 @@ for log_path in sorted(RESULTS_DIR.glob("*/*_metadata.log")):
     )
 
 # Generate table from parsed data
-print("| Experiment | Latent | Batch | Epochs: median (min–max) | Median training time | Avg. sec/epoch |")
-print("|---|---:|---:|---:|---:|---:|")
+print("| Experiment | Latent | Batch | Epochs: median (min–max) | Median training time | Mean training time |"
+"Avg. sec/epoch |")
+print("|---|---:|---:|---:|---:|---:|---:|")
 
 for experiment in EXPERIMENT_ORDER:
     experiment_runs = runs[experiment]
@@ -82,6 +83,7 @@ for experiment in EXPERIMENT_ORDER:
 
     median_epochs = statistics.median(epochs)
     median_seconds = statistics.median(seconds)
+    mean_seconds = statistics.mean(seconds)
     avg_epoch_seconds = statistics.mean(
         run["seconds"] / run["epochs"] for run in experiment_runs
     )
@@ -92,5 +94,6 @@ for experiment in EXPERIMENT_ORDER:
         f"| {batch} "
         f"| {median_epochs:g} ({min(epochs)}–{max(epochs)}) "
         f"| {median_seconds:.1f} s "
+        f"| {mean_seconds:.1f} s "
         f"| {avg_epoch_seconds:.3f} |"
     )
