@@ -77,6 +77,20 @@ This plot combines reference PBMC annotations with the CVAE's cell-type predicti
 
 ![UMAP of the CVAE latent representation colored by cell type](docs/umap_cell_types.png)
 
+## Quick start
+
+Requires Python 3.14 and GPU with CUDA support.
+
+```bash
+uv venv
+
+uv sync
+
+uv run python scripts/download_data.py
+
+uv run python scripts/train_cvae.py --covid-path data/covid_cite.h5ad  --pbmc-path data/pbmc_seurat_v4.h5ad --enable-plots
+```
+
 ## train_cvae.py usage
 
 ```bash
