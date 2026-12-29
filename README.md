@@ -61,6 +61,21 @@ Two of the 99 runs did not reach the target accuracy within the 250 epoch limit:
 
 **Conclusion: Among the tested configurations, a batch size of 4096 produced the lowest mean and median training time. Configurations with 12–64 latent dimensions had nearly identical mean times per epoch, and increasing latent dimension space did not consistently reduce training time.**
 
+## Learned cell representation
+
+Each point represents one cell. The plots show a two-dimensional UMAP of the representation learned by the CVAE.
+
+### Datasets
+
+UMAP computed from the CVAE latent representation. COVID and PBMC cells overlap in several regions, while other regions remain mostly associated with one dataset.
+
+![UMAP of the CVAE latent representation colored by source dataset](docs/umap_datasets.png)
+
+### Cell types
+
+This plot combines reference PBMC annotations with the CVAE's cell-type predictions for the COVID dataset.
+
+![UMAP of the CVAE latent representation colored by cell type](docs/umap_cell_types.png)
 
 ## train_cvae.py usage
 
