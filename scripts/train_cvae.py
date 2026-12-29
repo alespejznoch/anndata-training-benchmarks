@@ -705,12 +705,13 @@ def save_umap_plot(
     dataset: ad.AnnData,
     output_path: Path,
     color: str,
+    title: str | None = None,
 ) -> None:
     fig, axis = plt.subplots(
         figsize=(PLOT_WIDTH, PLOT_HEIGHT, "px"),
         dpi=100,
     )
-    sc.pl.umap(dataset, color=color, ax=axis, show=False)
+    sc.pl.umap(dataset, color=color, title=title, ax=axis, show=False)
     fig.subplots_adjust(right = 0.8)
 
     fig.savefig(
@@ -736,11 +737,13 @@ def generate_plots(
         dataset,
         output_dir / f"{timestamp}_umap_datasets.png",
         "dataset",
+        title="Cell source",
     )
     save_umap_plot(
         dataset,
         output_dir / f"{timestamp}_umap_cell_types.png",
         "cell_type_joint",
+        title="Cell type",
     )
 
 def store_performance_data(records: list[dict[str, int | float]],
