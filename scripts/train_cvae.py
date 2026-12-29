@@ -10,6 +10,7 @@ from typing import cast
 
 import anndata as ad
 import cupy as cp
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pyro
@@ -31,6 +32,8 @@ LABELS = "celltype.l1"
 NUM_EPOCHS = 250
 STOPPING_WINDOW_SIZE = 3
 ENABLE_ELBO_EVALUATION = False
+PLOT_WIDTH = 800
+PLOT_HEIGHT = 600
 
 #Global variables
 LATENT_DIM = 20
@@ -698,12 +701,47 @@ def evaluate_results(cvae: CVAE,
     logger.info(f"Whole PBMC accuracy: {accuracy:.4f}")
     torch.cuda.empty_cache()
 
-def generate_plots(dataset: ad.AnnData) -> None:
+def save_umap_plot(
+    dataset: ad.AnnData,
+    output_path: Path,
+    color: str,
+) -> None:
+    fig, axis = plt.subplots(
+        figsize=(PLOT_WIDTH, PLOT_HEIGHT, "px"),
+        dpi=100,
+    )
+    sc.pl.umap(dataset, color=color, ax=axis, show=False)
+    fig.subplots_adjust(right = 0.8)
+
+    fig.savefig(
+        fname = output_path,
+        pil_kwargs = {
+            "optimize": True,
+            "compress_level": 9,
+        },
+    )
+    plt.close(fig)
+    logger.info(f"UMAP plot generated into {output_path}.")
+
+
+def generate_plots(
+    dataset: ad.AnnData,
+    output_dir: Path,
+    timestamp: str,
+) -> None:
     sc.pp.neighbors(dataset, use=A.obsm["X_cvae"])  # ty: ignore[invalid-argument-type]
     sc.tl.umap(dataset)
 
-    sc.pl.umap(dataset, color=["dataset"])
-    sc.pl.umap(dataset, color="cell_type_joint")
+    save_umap_plot(
+        dataset,
+        output_dir / f"{timestamp}_umap_datasets.png",
+        "dataset",
+    )
+    save_umap_plot(
+        dataset,
+        output_dir / f"{timestamp}_umap_cell_types.png",
+        "cell_type_joint",
+    )
 
 def store_performance_data(records: list[dict[str, int | float]],
                            output_dir: Path,
@@ -897,7 +935,7 @@ def main():
     logger.info(f"Took: {elapsed_s:.3f} seconds.")
 
     if ENABLE_PLOTS:
-        generate_plots(datasets.full)
+        generate_plots(datasets.full, output_dir, timestamp)
 
 
 if __name__ == "__main__":
