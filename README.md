@@ -1,6 +1,8 @@
 # AnnData training benchmarks
 
-This project applies machine learning to single-cell RNA-seq analysis and benchmarks its training performance. It uses annotated PBMC cells and unannotated COVID cells to train a semi-supervised conditional variational autoencoder (CVAE) that learns a latent representation and predicts cell types. The benchmarks compare how batch size, latent-space dimensionality, and preloading affect the time required to reach a target validation accuracy.
+This project applies machine learning to single-cell RNA-seq analysis and benchmarks its training performance.
+
+Uses annotated PBMC cells and unannotated COVID cells to train a semi-supervised conditional variational autoencoder (CVAE) that learns a latent representation and predicts cell types. The benchmarks compare how batch size, latent-space dimensionality, and preloading affect the time required to reach a target validation accuracy.
 
 The project extends the official AnnData tutorial [Interfacing PyTorch models with collections of AnnData objects via annbatch](https://anndata.readthedocs.io/en/stable/tutorials/notebooks/annbatch.html), which supplies the CVAE architecture and original semi-supervised example.
 
